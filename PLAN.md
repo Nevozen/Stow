@@ -1,0 +1,134 @@
+# Stow — Technical Architecture and Development Plan
+
+Status: proposed | Implementation authority: PRODUCT.md and DESIGN.md; engineering and delivery policy: AGENTS.md. If a requirement is inconsistent, resolve it explicitly without weakening safety, quality or user intent. Update this plan as actual implementation decisions change. No milestone is marked complete until verified.
+
+## 1. Technical direction
+
+A Windows-first, local-first desktop application, not a hosted SaaS. Prefer Tauri 2, React + TypeScript + Vite, Tailwind CSS or a small token-based stylesheet, SQLite via the Rust backend, and a managed aria2 sidecar for direct HTTP(S) transfer. These are proposed choices for a new repository, not claims about installed versions. Verify compatible stable versions, packaging, and dependencies in the implementation environment; preserve an established stack if the repo is already initialized and document justified deviations.
+
+- Use one package manager (npm by default for a new repo); commit its lockfile and Cargo.lock. No unnecessary monorepo, microservices, Docker, authentication, external database or server deployment.
+- Use Rust for filesystem, persistence, URL validation, transfer coordination, secure IPC and engine lifecycle. Frontend invokes typed, narrow application commands; no generic shell execution or direct arbitrary SQL from renderer.
+- Prefer React local state for dialogs/selection and a small shared store/query layer only if needed. SQLite is the durable source of truth. Keep view logic out of database and transfer modules.
+- Use local assets, system fonts and app-managed data directory. No remote UI content or runtime CDN. Use Tauri capabilities with minimum required privileges, restrictive CSP, explicit URL validation and native opener APIs. Do not give an untrusted web page access to IPC.
+
+## 2. Suggested source layout
+
+Adapt to repository conventions; do not create empty folders just to match this example.
+
+```text
+stow/
+  AGENTS.md
+  PRODUCT.md
+  DESIGN.md
+  PLAN.md
+  PROMPT.md
+  README.md
+  package.json
+  src/
+    app/                 # app shell/navigation
+    components/          # reusable controls
+    features/
+      batches/           # collection and batch detail
+      downloads/         # transfer views
+      completed/
+      settings/
+    lib/                 # typed IPC client, shared models/formatters
+    styles/              # tokens and global styles
+  src-tauri/
+    src/
+      commands/          # validated IPC boundary
+      domain/            # state transitions, validation
+      db/                # migrations and repositories
+      downloads/         # coordinator and engine adapter
+      lib.rs
+    capabilities/
+    Cargo.toml
+    tauri.conf.json
+  tests/                 # integration fixtures where appropriate
+  .github/workflows/     # actual automated checks
+```
+
+## 3. Domain model and persistence
+
+Use migrations with SQLite foreign keys, parameterized statements, transactions and a schema version. Place DB in the platform application data directory. Use stable opaque IDs, UTC timestamps, and integer byte counts (nullable total), not floating-point bytes. Define and test integrity rules. Handle migration errors without wiping user data.
+
+| Entity | Key fields |
+|---|---|
+| Batch | id, name, created_at, updated_at |
+| BatchItem | id, batch_id, original_url, display_label, position, created_at, updated_at, optional known_size_bytes |
+| DownloadJob | id, nullable item_id, label snapshot, host snapshot, state, optional total_bytes, downloaded_bytes, destination, engine task reference (optional), error_code, sanitized error_message, timestamps |
+| Settings | default download directory, concurrency, theme, list/grid preference, optional supported speed limit |
+| AppMetadata | persistent next_batch_number or equivalent sequence |
+
+Keep original URLs only where needed for transfers and library use. SQLite is local storage, not encrypted credential storage; do not advertise otherwise. Do not store provider credentials. Job history should not need a full tokenized URL snapshot: retry while original item still exists; detached history is read-only. Protect file permissions to the extent supported by platform.
+
+- Batch create and counter update atomically; append/reorder positions transactionally. Reject invalid names/URLs at backend even if frontend validated. Enforce one nonterminal job per item transactionally, including paused jobs; make start idempotent under concurrent clicks.
+- Deletion blocks on nonterminal job; after terminal state, detach historical jobs with nullable item foreign key. Never cascade-delete downloaded files. Historical completion may be derived from successful jobs, including missing-file indicators. Explicit re-download gets a new attempt and distinct path.
+- SQLite persistence and tests must not depend on network or production paths.
+
+## 4. Application boundary
+
+Provide typed operations for list/create/rename/delete batches; list/add/rename/remove/reorder items; query history and jobs; start one/selected/all eligible transfers; pause/resume/cancel/retry; load/save settings; open validated URL or reveal managed file. Names and payloads can follow implementation conventions.
+
+- Use validated DTOs and structured error codes. Never accept arbitrary shell arguments, RPC methods, raw SQL, or untrusted file paths from the renderer. Return sanitized errors. Keep user-generated strings as plain text.
+- Frontend confirmation is not a substitute for backend eligibility checks. Revalidate bulk eligibility atomically, report skipped/failed items, and avoid starting completed or duplicate jobs implicitly.
+- Engine event/polling updates should use a typed subscription with cleanup. Throttle UI progress refresh, avoid writing every progress tick to DB, persist meaningful transitions and checkpoints. UI shows actual bytes and engine state, not a timer-based simulation.
+
+## 5. Transfer engine design
+
+Implement an internal engine interface with submit, inspect, pause, resume, cancel, shutdown and capabilities. Test with a fake engine ONLY in tests. Production uses a real engine; engine unavailable is an explicit error.
+
+Proposed first engine: aria2 managed child process, preferably packaged as a pinned, verified sidecar for Windows. Review upstream license, binary redistribution terms, transitive licenses, checksums, provenance and compatible packaging before bundling. Include required notices/source-offer obligations if applicable. Do not copy reference apps' code. If distributing aria2 or the proposed sidecar is blocked, document the blocker; keep the collection layer functional and choose a justified alternative or explicitly documented local prerequisite, not an unreviewed binary download. Do not install arbitrary system software or silently fetch executables.
+
+- Restrict engine to HTTP/HTTPS; no torrent, magnet, metalink, browser cookies or unauthenticated RPC exposure. Bind RPC to loopback only, use unpredictable per-session RPC secret, restricted capabilities, no renderer access, no secret in logs. Ensure ownership of the spawned process; never kill unrelated aria2 instances. Do not enable automatic session restore/startup transfers.
+- Queue and concurrency managed by app or one clearly identified engine authority; avoid conflicting schedulers. State transitions: queued -> downloading -> completed/failed/interrupted/canceled, downloading <-> paused as supported, queued -> canceled; unsupported destination/landing page -> requires_browser. Validate transitions and ignore late events for terminal/obsolete attempts. Explicit resume/retry only after restart.
+- URL/host policy: parse HTTP/HTTPS with a robust URL library, reject embedded credentials, never dispatch known share/landing links as direct files without a verified supported resolver. Direct transfer checks only after user starts download (including redirects); restrict redirect schemes, preserve TLS validation, do not pass privileged headers to new origins. Handle obvious HTML/login/error content conservatively; report unsupported and clean up only app-owned partial artifacts. Content-Type/Disposition and filename checks are hints, not a universal file detector. Unknown links should fail safely rather than falsely complete. User can always explicitly open supported HTTP(S) URLs in default browser.
+- Resolve destination under chosen directory; sanitize remote filename suggestions, platform reserved names, traversal, separators and length. Use collision-safe filenames, engine no-overwrite options and race-safe creation where possible; guard symlink/reparse-point escapes. Verify result path exists, is within intended directory and is an expected file before reporting completion. Keep partial files distinct. Cancel does not delete unrelated files. Explicit user action needed to open file; no auto-execute.
+- On exit, warn about active jobs, stop only managed jobs/process, record interrupted state. On startup reconcile stale nonterminal states with app-owned artifacts without automatically contacting remote hosts. Preserve resume data if supported; otherwise explain restart-from-zero. Document any engine/protocol limitations.
+
+## 6. Milestones and commit boundaries
+
+Execute incrementally in order. Each milestone should be a working, independently testable unit with real commits according to AGENTS.md; examples below are illustrative, not a quota. Do not commit incomplete features as if they worked. If a capability is blocked, finish independent safe work and report the exact blocker. Track actual status in this file only when verified.
+
+### M0 — Foundation [ ]
+- Inspect existing repo and permissions, determine integration branch; scaffold only if needed. Configure Tauri desktop shell, compatible stable dependencies, lockfiles, lint/typecheck/test/build scripts, Rust formatting/checks, CI as appropriate. Ensure secrets/build artifacts ignored. Document development prerequisites, Windows target, run commands.
+- Minimal shell/theme and navigation may be staged here; unavailable sections are not represented as working features.
+- Gate: app launches in available desktop environment, frontend and Rust checks pass or exact blockers recorded. Example: `chore(app): Initialize desktop application`.
+
+### M1 — Persistent library [ ]
+- SQLite migrations, batch/item/settings repositories and commands, counter, URL validation, duplicate handling, unit/integration tests with temporary database.
+- Implement overview, create/rename/delete, detail, add link/save offline, edit label, copy/open/remove, reordering and persistence. Add light/dark/system theme, list/grid, selection, search and empty/error states.
+- Gate: offline add triggers no host traffic or job; reload/restart preserves data; list/grid parity. Examples: `feat(batches): Add persistent batch library`, `feat(batches): Add link organization and view controls`.
+
+### M2 — Real downloads [ ]
+- Engine interface and production adapter; sidecar/prerequisite setup, queue state machine and persistence. Single download, explicit Download now, confirmed selected/all, supported pause/resume, cancel/retry, collision-safe output, fallback for share links.
+- Gate: local controlled HTTP fixture proves real bytes on disk, actual state/progress, failure/cancel/restart behavior, duplicate job prevention, unsupported HTML rejection. Examples: `feat(downloads): Integrate direct file transfer engine`, `feat(downloads): Add selective batch queue`.
+
+### M3 — Transfer UI and settings [ ]
+- Downloads, Completed, missing-file indication, reveal/open, history handling, concurrency and directory settings, close/restart behavior. Bulk paste with validation/duplicate preview. UI polish and accessibility. Only expose speed limit if actually supported.
+- Gate: full product flows in real desktop app where possible; settings persist. Example: `feat(settings): Add persistent download preferences`.
+
+### M4 — MVP hardening and delivery [ ]
+- Review security, error handling, edge cases, accessibility, UI at different widths, both themes. Check licenses, build/install packaging, version metadata, README actual features and limitations. Test Windows artifact on Windows if possible; do not claim verified on unsupported host. CI should exercise real relevant checks on PRs, including Windows target build where feasible; no publishing/releases/deployment without approval.
+- Gate: relevant full validation, actual desktop smoke test and package build where available, no fake functionality. Report every blocked test. Example: `test(app): Cover offline collection and transfer lifecycle`.
+
+### Later — not in initial MVP
+Opt-in size resolution, data-budget planning, scheduling, authorized provider integrations, clipboard/browser integration, additional OS verification. Do not implement before MVP gates unless user explicitly changes scope.
+
+## 7. Validation matrix
+
+Use actual repository commands. For a new project define equivalents of frontend lint, typecheck, unit tests, production build; Rust fmt --check, cargo clippy/check/test; Tauri desktop build on supported runner. Verify package scripts exist before invoking. Tests include:
+
+- URL validation, token preservation, default label, duplicates, empty titles, sequence allocation, ordering, transactions, migrations and persistence.
+- Add/save/view/restart has no external network or automatic job creation; use injected network/engine spies or controlled fixture to verify.
+- Queue selection/exclusion/idempotency, concurrency, transitions, stale events, partial failures, unknown total, pause/resume/cancel, restart with no auto-transfer.
+- Local HTTP server fixtures for small binary files, slow/range responses, redirects, missing/invalid files, HTML error/login responses, unsafe names and destination collision. Do not depend on random internet URLs, unauthorized content, or external provider access.
+- Frontend tests for keyboard/dialog flow, selection, view parity, errors and theme; real desktop smoke test for platform IPC and file operations. If headless environment cannot verify native behavior, record exact gaps and commands to run on Windows.
+
+## 8. Delivery and definition of done
+
+AGENTS.md governs commits, authorized remote push, PR and merge gates. This plan does not add authorization, a local-only merge exception, release permission or deployment permission. If remote is absent/unauthorized, deliver verified local commits and report. Do not fake CI or change repository protection to merge.
+
+README should cover purpose, prerequisites, actual run/build/test commands, features, supported link types, provider fallback, local storage/privacy, limitations, and license status. Keep branding as Stow; use a consistent configurable product name/app ID and document any migration considerations before renaming. Do not claim trademark/domain availability or choose a binding distribution license without owner approval.
+
+Completion report must distinguish implemented vs planned, actual validation vs unavailable, native OS verification, known limitations, actual commits/push/PR/merge and remaining blockers, per AGENTS.md. A successful UI preview alone is not a completed download manager.

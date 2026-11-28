@@ -1,0 +1,87 @@
+# Stow — Product Requirements
+
+Status: proposed MVP specification | Product name: Stow
+
+## 1. Vision
+
+Collect now. Download later.
+
+Stow is a minimal, local-first, batch-first desktop download manager. It separates collecting and organizing download links from actually transferring files. The primary experience is a persistent library of batches, not an active-download dashboard. Users can plan downloads around limited data, time and storage without starting a transfer accidentally.
+
+Example: a user has five authorized course archives or season files on different file hosts. They create a batch, save each URL, label each item, and download only the items they want now. The remaining links stay available after restarting the app. Stow supports legitimate downloadable content; it does not bypass host access controls.
+
+## 2. Audience and scope
+
+- Individual desktop users managing collections of downloads, including people with limited data plans.
+- Windows first; keep portable architecture for future macOS/Linux support. Do not claim support on untested OSes.
+- Local first: no account, cloud database, billing, analytics, backend service, or internet dependency for library management.
+- MVP supports direct HTTP/HTTPS file transfers and saving arbitrary valid HTTP/HTTPS links. Google Drive, MediaFire and similar landing/share pages can be saved; browser fallback is required. Automated provider resolution is not an MVP promise.
+- The application must work as a real desktop application, not a website-only mockup. No fake download progress or placeholder controls presented as working.
+
+## 3. Navigation
+
+- Batches (default): collection overview and batch detail, with search and creation.
+- Downloads: actual queued, active, paused, failed and interrupted transfers.
+- Completed: completed transfer history; open file or reveal folder when available.
+- Settings: download directory, transfer concurrency, optional speed limit (only if engine supports it), appearance, and default view.
+
+No separate analytics dashboard or redundant navigation.
+
+## 4. Batch workflows
+
+### Create and organize
+
+- `New batch` creates an empty, persistent batch with automatic name `Batch 1`, `Batch 2`, etc. A monotonically increasing counter prevents reuse after deletion. Creation opens its detail immediately, with an editable title and the Add link field available.
+- User may rename the batch immediately or later. Trim input, reject empty labels, allow duplicate display names with independent IDs.
+- Overview shows name, item count, completed-item count, updated date, and an optional progress indicator representing completed items / all saved items (not byte progress). Empty batches display zero progress.
+- User can search by batch title and item label/host, rename, and delete. Deletion requires confirmation if it contains items. Never delete local downloaded files as a side effect. Block deletion during nonterminal transfers until the user explicitly cancels them.
+
+### Add links
+
+- In a batch detail, click `Add link` (plus/link icon). Enter or paste a URL. Optional custom label. The default action is `Add to batch`; `Download now` is a distinct explicit action.
+- `Add to batch` validates and saves the URL locally only. It MUST NOT enqueue, download, prefetch, probe, or contact the host. It must work offline. No background metadata fetching on add, paste, view, or restart.
+- `Download now` saves the item, then requests a transfer for that item only. If a supported direct transfer cannot be determined safely, present a clear fallback rather than pretending it started.
+- Reopen add-link UI or keep a clearly labeled add-another affordance after saving. Bulk paste (newline-separated) is supported in the MVP after the single-link workflow is working. Validate each line, preview invalid and duplicate entries, and add valid selected entries only; never start a download from bulk paste automatically.
+- Accept only valid HTTP/HTTPS URLs. Reject credentials in URL authority and malformed URLs. Preserve original URL exactly (apart from surrounding whitespace), including query parameters and fragment. Use exact trimmed URL equality for duplicate warnings within the same batch; never normalize signed query strings or silently replace existing links. Allow explicitly confirmed duplicates or skip them. Same URL can belong to different batches.
+- Default display label: safely decoded final meaningful path segment or host if none; never show a signed query token as the default label. Custom label is independent of the URL and real on-disk filename.
+- Item controls: edit label, copy original URL, open in browser, remove from batch, reorder, download. URL editing is optional after core MVP; if implemented, disallow during nonterminal transfers and clear old URL-derived metadata without modifying historical jobs.
+- Removing an item does not delete its local files. Historical jobs may retain a minimal detached snapshot. Block removal while an associated job is nonterminal, until explicitly canceled.
+
+### Views and selection
+
+- The same batch data can be viewed as List or Grid/Card. Persist preference. Both views expose the same essential actions and allow selection. Switching must not lose labels, ordering, selection, or job states.
+- List is default. Each item shows label, host, optional known size, state and actions. Card view uses generic file icon (no remote images), label, host, optional size, state and actions.
+- Reordering persists; provide keyboard-accessible move up/down even if drag-and-drop is added later.
+- User can download one item, Download selected, or Download all. The latter two require an explicit confirmation showing number of eligible items, known sizes if any, and number with unknown sizes. Skip completed and already queued/active/paused items by default. Failed or interrupted jobs are retried explicitly; canceled ones may be started again. Never silently restart completed files.
+- Completed items stay visible in their batch with a completed indicator. Batch library is not consumed by downloading. Provide an explicit re-download action, with destination collision protection.
+
+## 5. Downloads and state
+
+- A saved item is not a download job. Keep link records and transfer attempts distinct.
+- Job states: queued, downloading, paused, completed, failed, canceled, interrupted, requires_browser. Use explicit engine events and valid state transitions; store real byte counts and errors. Show unknown totals as unknown and progress as indeterminate; never invent estimates.
+- Downloading supports actual progress, pause/resume when the engine/protocol supports it, cancel, retry, and completion. Do not promise resumability for every server. Retrying creates a new attempt or an explicitly documented resumable continuation; retain prior history. Enforce no more than one nonterminal job per item.
+- Default concurrency: 2 transfers, adjustable to a conservative supported range (1–5). Queue starts only after explicit user download action. On restart, never silently resume/start transfers; mark previous nonterminal jobs interrupted and offer explicit resume/retry. On close with active jobs, warn and offer stay or stop/exit; no hidden background transfer in MVP.
+- Direct file transfers must write to a user-controlled directory using safe filenames, no path traversal and no silent overwrite. Never execute a file automatically. Only mark complete when engine reports success and expected output exists. If the local file is later missing, display that fact, without rewriting history.
+- For unsupported host pages, show `Requires browser` with `Open in browser` and `Copy link`. Opening a browser requires an explicit action. It does not mark the item downloaded; browser downloads are outside Stow's tracked transfer scope. Never treat an HTML login/error/landing page as successful file download. No CAPTCHA bypass, scraping private links, credential harvesting, or unauthorized provider access.
+- User-facing errors should distinguish invalid URL, unsupported host, missing permission, network failure, storage failure, engine unavailable, and unknown failure where detectable. Do not log full tokenized URLs.
+
+## 6. Data budget (optional after MVP)
+
+The original motivation is data allowance. MVP should show known file sizes and unknown-count warnings when available from previous actual transfer metadata, with no background network calls. Do not require sizes for saving links. A future opt-in metadata check, selected-size budget calculator and scheduling/Wi-Fi policies are separate milestones; no hard quota guarantee when sizes are unknown or network overhead/retries occur.
+
+## 7. Acceptance criteria
+
+- First launch opens a clean Batches view, without fake content.
+- Create two batches, rename one, restart; both names and empty batch persistence work.
+- Add five mixed direct and share-page URLs while offline, label them, switch list/card, reorder and restart; no network calls, labels and ordering preserved.
+- Duplicate warning works without destroying data; malformed and non-HTTP URLs rejected.
+- Single download starts only the chosen item; selected/all confirmation excludes active/completed items and warns about unknown sizes.
+- A controlled HTTP fixture verifies actual bytes written, progress, completion, failure, cancellation, and pause/resume where supported.
+- Unsupported landing pages do not become false completed files; explicit browser fallback works.
+- Closing/reopening does not secretly resume transfers; saved links and transfer history survive.
+- Renaming/removing a link does not rename/delete existing files; completed items remain in batches; file collisions do not overwrite.
+- Settings and view preference persist; functional light/dark themes and keyboard navigation.
+
+## 8. Explicit non-goals
+
+No torrent/magnet support, browser extension, automatic clipboard monitoring, provider account integrations, download acceleration claims, background service, cloud sync, SaaS subscription, public sharing, AI features, auto-updater, or scraping in MVP. Do not add these speculatively. Potential later work: provider integrations via official/authorized methods, opt-in metadata lookup, budget planning, scheduling, extension and sync.
