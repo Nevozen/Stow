@@ -491,6 +491,9 @@ test('protocol v2 hands the confirmed download to Stow with cookies, then pauses
       type: 'offer', origin, filename, total: payload.length, received: 16, finished: false, controls: 2,
     }), 'wait')
     await textAppears(app, 'dialog[open] h2', 'Download in Stow?')
+    await fill(app, 'input[aria-label="File name"]', 'takeover-renamed.bin')
+    await selectOption(app, 'select[aria-label="Priority"]', 'high')
+    await screenshot(app, 'browser-prompt')
     await click(app, 'Download')
     await waitFor(async () => await native.ask({ type: 'poll' }) === 'send', 'the transfer request')
     assert.equal(await native.ask({
@@ -515,8 +518,9 @@ test('protocol v2 hands the confirmed download to Stow with cookies, then pauses
     const completed = await waitFor(async () => (await invoke('list_jobs')).find(
       (job) => job.id === running.id && job.state === 'completed',
     ), 'the completed takeover')
-    assert.equal(completed.filename, filename)
-    assert.deepEqual(await readFile(join(dest, filename)), payload)
+    assert.equal(completed.filename, 'takeover-renamed.bin')
+    assert.equal(completed.priority, 'high')
+    assert.deepEqual(await readFile(join(dest, 'takeover-renamed.bin')), payload)
     assert.deepEqual(seen.filter((offset) => offset > 0), [paused.downloadedBytes])
     assert.deepEqual((await invoke('list_jobs')).filter((job) => job.source === 'browser'), [])
   } finally {
@@ -900,3 +904,212 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
   }
 })
+
+async function contextMenu(app, rowText) {
+  await waitFor(() => app.evaluate(`(() => {
+    const row = [...document.querySelectorAll('.transfer-row, .batch-row')].find(
+      (node) => node.checkVisibility() && node.textContent.includes(${JSON.stringify(rowText)}))
+    if (!row) return false
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 240, clientY: 240 }))
+    return true
+  })()`), `context menu on ${rowText}`)
+}
+
+test('download manager power: sort, gauge, context menus, rename/delete, grid', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'stow-power-'))
+  const payload = globalThis.Buffer.from(Uint8Array.from({ length: 48 * 1024 }, (_, index) => index % 251))
+  const held = []
+  const server = httpServer((request, response) => {
+    if (request.url === '/hold-a.zip' || request.url === '/hold-b.zip' || request.url === '/hold-c.zip') {
+      response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': payload.length })
+      held.push(response)
+      return
+    }
+    if (request.url === '/tool.exe' || request.url === '/small.zip') {
+      response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': payload.length })
+      response.end(payload)
+      return
+    }
+    response.writeHead(404).end()
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const origin = `http://127.0.0.1:${server.address().port}`
+  const dest = join(directory, 'library', 'downloads')
+  const thumbnail = join(directory, 'cover.png')
+  await writeFile(thumbnail, globalThis.Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
+  let app
+  const call = (command, args = {}) => app.evaluate(
+    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`,
+  ).catch((error) => {
+    throw new Error(`${command}: ${error.message}`, { cause: error })
+  })
+  const rowOrder = () => app.evaluate(
+    `[...document.querySelectorAll('.transfer-row .transfer-title .truncate')].map((node) => node.textContent.trim())`,
+  )
+  try {
+    app = await startDesktop(directory)
+    await textAppears(app, 'h2', 'No batches yet')
+    await click(app, 'New batch')
+    await key(app, 'Enter', 13)
+    const [batch] = await call('list_batches')
+    const add = (path, label) => call('add_link', { batchId: batch.id, url: `${origin}${path}`, label, allowDuplicate: false })
+    const [holdB, holdA, holdC, small, tool] = await Promise.all([
+      add('/hold-b.zip', 'b sort'), add('/hold-a.zip', 'a sort'), add('/hold-c.zip', 'c sort'),
+      add('/small.zip', 'file one'), add('/tool.exe', 'tool program'),
+    ])
+    await mkdir(dest, { recursive: true })
+    await writeFile(join(dest, 'taken.zip'), 'keep me')
+
+    // Settings: connections select persists.
+    await click(app, 'Settings')
+    await selectOption(app, '#theme', 'light')
+    await waitFor(() => app.evaluate('document.documentElement.dataset.theme === "light"'), 'light theme')
+    await selectOption(app, '#connections', '4')
+    await waitFor(async () => (await call('get_settings')).connections === 4, 'connections setting')
+    await selectOption(app, '#connections', '8')
+    assert.ok(await app.evaluate('[...document.querySelectorAll("button")].some((node) => node.textContent.includes("Forget sessions"))'), 'Forget sessions control')
+    await screenshot(app, 'settings-light')
+
+    // Speed-limit gauge: Unlimited fills everything, a limit reads mid-scale.
+    await call('update_concurrency', { value: 1 })
+    await click(app, 'Downloads')
+    await waitFor(() => app.evaluate('document.querySelector(".gauge-wrap")?.dataset.fraction === "1.00"'), 'unlimited gauge')
+    await click(app, 'Download speed limit')
+    await click(app, '256 KiB/s')
+    await waitFor(() => app.evaluate(`(() => {
+      const fraction = Number(document.querySelector('.gauge-wrap')?.dataset.fraction)
+      return fraction > 0.2 && fraction < 0.6
+    })()`), 'gauge mid-scale at 256 KiB/s')
+    await delay(850) // let the gauge tween settle before capturing
+    await screenshot(app, 'downloads-limit-light')
+    await click(app, 'Download speed limit')
+    await waitFor(() => app.evaluate(`(() => {
+      const panel = document.querySelector('.speed-panel')
+      if (!panel?.checkVisibility()) return false
+      ;[...panel.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Unlimited')?.click()
+      return true
+    })()`), 'the Unlimited option')
+    await waitFor(() => app.evaluate('document.querySelector(".gauge-wrap")?.dataset.fraction === "1.00"'), 'unlimited gauge again')
+
+    // Sort: name ascending then descending.
+    for (const item of [holdB, holdA, holdC]) await call('start_item', { itemId: item.id, intent: 'start' })
+    await waitFor(async () => (await call('list_jobs')).length >= 3, 'three transfers listed')
+    await click(app, 'Batches')
+    await click(app, 'Downloads')
+    await selectOption(app, 'select[aria-label="Sort downloads"]', 'name')
+    assert.deepEqual(await rowOrder(), ['c sort', 'b sort', 'a sort'])
+    await click(app, 'Sort descending')
+    await waitFor(async () => (await rowOrder()).join() === 'a sort,b sort,c sort', 'name ascending')
+    await delay(850)
+    await screenshot(app, 'downloads-sort-light')
+    await click(app, 'Sort ascending')
+
+    // Context menu: priority on a queued job.
+    await contextMenu(app, 'a sort')
+    await screenshot(app, 'context-downloads-light')
+    await click(app, 'High')
+    await waitFor(async () => (await call('list_jobs')).some(
+      (entry) => entry.itemId === holdA.id && entry.priority === 'high',
+    ), 'high priority on the queued job')
+    await textAppears(app, '.priority-chip', 'High')
+
+    const ids = (await call('list_jobs')).map(({ id }) => id)
+    for (const id of ids) await call('cancel_job', { id })
+    await call('update_concurrency', { value: 3 })
+
+    // Completed files: rename via context menu, collision error, exe confirm, recycle delete.
+    await call('start_item', { itemId: small.id, intent: 'start' })
+    await call('start_item', { itemId: tool.id, intent: 'start' })
+    await waitFor(async () => (await call('list_jobs')).filter((entry) => entry.state === 'completed').length === 2,
+      'two completed files')
+    await click(app, 'Completed')
+    await textAppears(app, '.transfer-row', 'small.zip')
+
+    await contextMenu(app, 'small.zip')
+    await screenshot(app, 'context-completed-light')
+    await click(app, 'Rename…')
+    await screenshot(app, 'rename-dialog-light')
+    await fill(app, 'dialog[open] input[aria-label="File name"]', 'renamed-one.zip')
+    await key(app, 'Enter', 13)
+    await waitFor(() => app.evaluate('!document.querySelector("dialog[open]")'), 'rename dialog to close')
+    assert.deepEqual(await readFile(join(dest, 'renamed-one.zip')), payload)
+    await textAppears(app, '.transfer-row', 'renamed-one.zip')
+
+    await contextMenu(app, 'tool.exe')
+    await click(app, 'Rename…')
+    await fill(app, 'dialog[open] input[aria-label="File name"]', 'taken.zip')
+    await key(app, 'Enter', 13)
+    await textAppears(app, 'dialog [role="alert"]', 'already exists')
+    await key(app, 'Escape', 27)
+
+    // Double-click a program file keeps the trust confirm.
+    await app.evaluate(`(() => {
+      const row = [...document.querySelectorAll('.transfer-row')].find((node) => node.textContent.includes('tool.exe'))
+      row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })()`)
+    await textAppears(app, 'dialog[open]', 'Only open files you trust')
+    await click(app, 'Cancel')
+
+    await contextMenu(app, 'renamed-one.zip')
+    await click(app, 'Delete file…')
+    await textAppears(app, 'dialog[open]', 'Recycle Bin')
+    await click(app, 'Delete file')
+    await waitFor(async () => !(await readdir(dest)).includes('renamed-one.zip'), 'file recycled and row removed')
+    await waitFor(() => app.evaluate('![...document.querySelectorAll(".transfer-row")].some((node) => node.textContent.includes("renamed-one.zip"))'), 'row removed')
+
+    // Overview: grid toggle + thumbnail.
+    await click(app, 'Batches')
+    await click(app, 'Grid view')
+    await waitFor(() => app.evaluate('document.querySelectorAll(".batch-card").length > 0'), 'grid cards')
+    await call('test_set_batch_thumbnail', { batchId: batch.id, path: thumbnail })
+    await click(app, 'Downloads')
+    await click(app, 'Batches')
+    await waitFor(() => app.evaluate('!!document.querySelector(".batch-card img")'), 'thumbnail cover')
+    await screenshot(app, 'overview-grid-light')
+
+    // Dark variants for the screenshot set.
+    await click(app, 'Settings')
+    await selectOption(app, '#theme', 'dark')
+    await waitFor(() => app.evaluate('document.documentElement.dataset.theme === "dark"'), 'dark theme')
+    await click(app, 'Completed')
+    await contextMenu(app, 'tool.exe')
+    await screenshot(app, 'context-completed-dark')
+    await click(app, 'Rename…')
+    await screenshot(app, 'rename-dialog-dark')
+    await key(app, 'Escape', 27)
+    await waitFor(() => app.evaluate('!document.querySelector("dialog[open]")'), 'rename dialog closed')
+    await click(app, 'Downloads')
+    await contextMenu(app, 'a sort')
+    await delay(850)
+    await screenshot(app, 'context-downloads-dark')
+    await key(app, 'Escape', 27)
+    await click(app, 'Download speed limit')
+    await click(app, '256 KiB/s')
+    await waitFor(() => app.evaluate(`(() => {
+      const fraction = Number(document.querySelector('.gauge-wrap')?.dataset.fraction)
+      return fraction > 0.2 && fraction < 0.6
+    })()`), 'gauge mid-scale in dark')
+    await delay(850)
+    await screenshot(app, 'downloads-limit-dark')
+    await click(app, 'Batches')
+    await screenshot(app, 'overview-grid-dark')
+
+    await click(app, 'List view')
+    await waitFor(() => app.evaluate('!document.querySelector(".batch-card")'), 'list rows back')
+    await click(app, 'Grid view')
+    await waitFor(async () => (await call('get_settings')).overviewLayout === 'grid', 'grid layout saved')
+
+    await app.stop()
+    app = await startDesktop(directory)
+    await click(app, 'Batches')
+    await waitFor(() => app.evaluate('document.querySelectorAll(".batch-card").length > 0'), 'grid layout persisted')
+  } finally {
+    for (const response of held) response.end()
+    await app?.stop()
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
+  }
+})
+

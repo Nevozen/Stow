@@ -9,7 +9,6 @@ import { BrowserOffer } from '../features/downloads/BrowserHandoff.tsx'
 import { TransferPages } from '../features/downloads/TransferPages.tsx'
 import { Preferences } from '../features/settings/Preferences.tsx'
 import { library } from '../lib/library.ts'
-import type { Settings } from '../lib/models.ts'
 import { nonterminal, transfers } from '../lib/transfers.ts'
 import type { BrowserPrompt } from '../lib/transfers.ts'
 import { useLoad } from '../lib/useLoad.ts'
@@ -51,6 +50,17 @@ export function App() {
     return () => { void close.then((unlisten) => unlisten?.()) }
   }, [])
 
+  // Stow owns its context menus; suppress the WebView's native one except in text fields.
+  useEffect(() => {
+    const suppress = (event: MouseEvent) => {
+      const target = event.target as HTMLElement
+      if (target.closest('input, textarea, [contenteditable="true"]')) return
+      event.preventDefault()
+    }
+    document.addEventListener('contextmenu', suppress)
+    return () => document.removeEventListener('contextmenu', suppress)
+  }, [])
+
   useEffect(() => {
     const prompt = listen<BrowserPrompt>('stow-browser-prompt', ({ payload }) => setBrowserOffer(payload)).catch(() => undefined)
     const dismissed = listen<string>('stow-browser-dismissed', ({ payload }) => {
@@ -69,7 +79,7 @@ export function App() {
   }
 
   const overview = () => go({ type: 'overview' })
-  const savePreferences = async (changes: Partial<Pick<Settings, 'theme' | 'layout'>>) => {
+  const savePreferences = async (changes: Parameters<typeof library.updatePreferences>[0]) => {
     setSettings(await library.updatePreferences(changes))
   }
 
@@ -110,13 +120,18 @@ export function App() {
           <Preferences settings={settings} version={version} onChange={savePreferences}
             onChooseDirectory={async (useDefault) => setSettings(await library.chooseDirectory(useDefault))}
             onConcurrency={async (value) => { setSettings(await library.updateConcurrency(value)); await refreshJobs() }}
-            onSpeedLimit={async (value) => setSettings(await transfers.updateSpeedLimit(value))} />
+            onSpeedLimit={async (value) => setSettings(await transfers.updateSpeedLimit(value))}
+            onConnections={async (value) => setSettings(await transfers.updateConnections(value))}
+            onRememberSessions={async (value) => setSettings(await library.updateRememberSessions(value))}
+            onForgetSessions={async () => { await library.forgetSessions() }} />
         ) : page.type === 'downloads' || page.type === 'completed' ? (
           <TransferPages key={page.type} completedPage={page.type === 'completed'} jobs={jobs} error={transferError}
             refresh={refreshJobs} settings={settings}
             onSpeedLimit={async (value) => setSettings(await transfers.updateSpeedLimit(value))} />
         ) : (
-          <Overview completions={completions} open={(id, rename = false) => go({ type: 'batch', id, rename })} />
+          <Overview completions={completions} open={(id, rename = false) => go({ type: 'batch', id, rename })}
+            layout={settings.overviewLayout}
+            onLayout={(overviewLayout) => savePreferences({ overviewLayout })} />
         )}
       </main>
       {browserOffer && !exitRequested && <BrowserOffer key={browserOffer.id} offer={browserOffer}

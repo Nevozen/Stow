@@ -15,9 +15,14 @@ export const library = {
   originalUrl: (id: string) => invoke<string>('original_url', { id }),
   openLink: (id: string) => invoke<void>('open_link', { id }),
   settings: () => invoke<Settings>('get_settings'),
-  updatePreferences: (changes: Partial<Pick<Settings, 'theme' | 'layout'>>) => invoke<Settings>('update_preferences', changes),
+  updatePreferences: (changes: Partial<Pick<Settings, 'theme' | 'layout' | 'overviewLayout'>>) => invoke<Settings>('update_preferences', changes),
   chooseDirectory: (useDefault: boolean) => invoke<Settings>('choose_download_folder', { useDefault }),
   updateConcurrency: (value: number) => invoke<Settings>('update_concurrency', { value }),
+  updateRememberSessions: (value: boolean) => invoke<Settings>('update_remember_sessions', { value }),
+  forgetSessions: (itemId?: string) => invoke<void>('forget_sessions', { itemId: itemId ?? null }),
+  chooseBatchThumbnail: (batchId: string) => invoke<boolean>('choose_batch_thumbnail', { batchId }),
+  removeBatchThumbnail: (batchId: string) => invoke<void>('remove_batch_thumbnail', { batchId }),
+  batchThumbnail: (batchId: string) => invoke<string | null>('batch_thumbnail', { batchId }),
 }
 
 export function faultCode(error: unknown): string | undefined {

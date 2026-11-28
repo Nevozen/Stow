@@ -44,3 +44,25 @@ export function fileKind(name: string): FileKind {
   }
   return 'other'
 }
+
+/** Script/executable extensions beyond the program kind that still ask before opening. */
+const PROGRAM_EXTRA = ['vbs', 'js', 'jar', 'hta', 'lnk', 'reg']
+
+/** Files that keep the "Only open files you trust" confirm before launching. */
+export function isProgramFile(name: string): boolean {
+  const extension = /\.([a-z0-9]{1,10})$/i.exec(name.trim())?.[1]?.toLowerCase() ?? ''
+  return fileKind(name) === 'program' || PROGRAM_EXTRA.includes(extension)
+}
+
+/** Speed-limit gauge scale: log from 16 KiB/s (≈4%) to 100 MiB/s (100%). */
+const GAUGE_MIN = 16 * 1024
+const GAUGE_MAX = 100 * 1024 * 1024
+
+/** Fraction of the semicircle gauge a byte/s value fills; null = Unlimited = full. */
+export function gaugeFraction(value: number | null): number {
+  if (value === null) return 1
+  if (value <= 0) return 0
+  if (value <= GAUGE_MIN) return 0.04
+  if (value >= GAUGE_MAX) return 1
+  return 0.04 + 0.96 * Math.log(value / GAUGE_MIN) / Math.log(GAUGE_MAX / GAUGE_MIN)
+}

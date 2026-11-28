@@ -35,14 +35,35 @@
 }
 .gauge-card { display: flex; flex-direction: column; }
 .gauge-card .speed-pill { align-self: flex-start; margin-top: auto; }
+.gauge-wrap { display: grid; justify-items: center; }
 .gauge { display: block; width: 100%; max-width: 190px; margin: 4px auto 8px; }
-.gauge-track { fill: none; stroke: var(--fill-strong); stroke-width: 10; stroke-linecap: round; }
-.gauge-segment { fill: none; stroke-width: 10; stroke-linecap: round; opacity: .3; }
-.gauge-progress { fill: none; stroke-width: 10; stroke-linecap: round; }
-.gauge-progress.low { stroke: var(--success); }
-.gauge-progress.mid { stroke: var(--warning); }
-.gauge-progress.high { stroke: var(--primary); }
+.gauge-track { fill: none; stroke-width: 10; stroke-linecap: round; opacity: .22; }
+.gauge-fill { fill: none; stroke-width: 10; stroke-linecap: round; }
+.gauge-live { fill: none; stroke: var(--primary); stroke-width: 3; stroke-linecap: round; opacity: .8; }
+.gauge-needle { stroke: var(--foreground); stroke-width: 2.5; stroke-linecap: round; }
+.gauge-hub { fill: var(--foreground); }
 .gauge-legend { text-align: center; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+.priority-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+}
+.priority-chip.high { color: light-dark(#ea580c, #fb923c); background: color-mix(in srgb, #ea580c 14%, transparent); }
+.priority-chip.low { color: var(--muted); background: var(--fill); }
+
+.sort-control { display: flex; align-items: center; gap: 6px; }
+.sort-control select { min-height: 34px; }
+
+.transfer-row:focus-visible, .batch-row:focus-visible, .link-row:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
 .queue-card { display: flex; flex-direction: column; gap: 12px; }
 .queue-counts {
   display: grid;

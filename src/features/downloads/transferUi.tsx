@@ -1,7 +1,10 @@
 import { AppWindow, File, FileArchive, FileAudio, FileImage, FileText, FileVideo } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Confirm } from '../../components/Confirm.tsx'
-import { fileKind, formatSpeed } from '../../lib/format.ts'
+import { Modal } from '../../components/controls.tsx'
+import { faultMessage } from '../../lib/library.ts'
+import { fileKind, formatSpeed, gaugeFraction } from '../../lib/format.ts'
+import { transfers } from '../../lib/transfers.ts'
 import type { FileKind } from '../../lib/format.ts'
 import type { Job } from '../../lib/transfers.ts'
 
@@ -69,34 +72,105 @@ export function SpeedChart({ samples, label }: { samples: readonly number[]; lab
   )
 }
 
-/** Semicircle gauge of current speed against the configured limit. */
+const GAUGE_SEGMENTS: readonly { from: number; to: number; tone: string }[] = [
+  { from: 0, to: 0.6, tone: 'var(--success)' },
+  { from: 0.6, to: 0.85, tone: 'var(--warning)' },
+  { from: 0.85, to: 1, tone: 'var(--primary)' },
+]
+
+const GAUGE_CENTER = { x: 60, y: 58 }
+const GAUGE_RADIUS = 48
+const INNER_RADIUS = 34
+
+function gaugePoint(fraction: number, radius: number): [number, number] {
+  const angle = Math.PI * (1 - fraction)
+  return [GAUGE_CENTER.x + radius * Math.cos(angle), GAUGE_CENTER.y - radius * Math.sin(angle)]
+}
+
+function gaugeArc(from: number, to: number, radius: number): string {
+  const [x0, y0] = gaugePoint(from, radius)
+  const [x1, y1] = gaugePoint(to, radius)
+  return `M ${x0} ${y0} A ${radius} ${radius} 0 0 1 ${x1} ${y1}`
+}
+
+function easeOutBack(t: number): number {
+  const c1 = 1.70158
+  const c3 = c1 + 1
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)
+}
+
+function useReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
+  useEffect(() => {
+    const query = matchMedia('(prefers-reduced-motion: reduce)')
+    const update = () => setReduced(query.matches)
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+  return reduced
+}
+
+/** Tweens a number toward `target` with a soft-overshoot ease; instant under reduced motion. */
+function useTween(target: number, duration = 700): number {
+  const reduced = useReducedMotion()
+  const [value, setValue] = useState(0)
+  const live = useRef(0)
+  useEffect(() => {
+    if (reduced) {
+      live.current = target
+      return
+    }
+    const from = live.current
+    const started = performance.now()
+    let frame = 0
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - started) / duration)
+      const next = from + (target - from) * easeOutBack(t)
+      live.current = next
+      setValue(next)
+      if (t < 1) frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [target, duration, reduced])
+  return reduced ? target : value
+}
+
+/** Semicircle gauge of the configured speed limit on a log scale; a thin inner arc tracks live speed. */
 export function SpeedGauge({ speed, limit }: { speed: number; limit: number | null }) {
-  const point = (fraction: number): [number, number] => {
-    const angle = Math.PI * (1 - fraction)
-    return [60 + 48 * Math.cos(angle), 58 - 48 * Math.sin(angle)]
-  }
-  const arc = (from: number, to: number) => {
-    const [x0, y0] = point(from)
-    const [x1, y1] = point(to)
-    return `M ${x0} ${y0} A 48 48 0 0 1 ${x1} ${y1}`
-  }
-  const fraction = limit === null || limit === 0 ? 0 : Math.min(speed / limit, 1)
-  const level = fraction >= 0.85 ? 'high' : fraction >= 0.6 ? 'mid' : 'low'
+  const target = gaugeFraction(limit)
+  const fill = useTween(target)
+  const live = useTween(gaugeFraction(speed), 400)
+  const shown = useTween(limit ?? 0)
   const summary = limit === null
-    ? 'No download speed limit'
-    : `Downloading at ${formatSpeed(speed)} of the ${formatSpeed(limit)} limit`
+    ? `Speed limit unlimited, current ${formatSpeed(speed)}`
+    : `Speed limit ${formatSpeed(limit)}, current ${formatSpeed(speed)}`
+  const [needleX, needleY] = gaugePoint(Math.min(fill, 1), GAUGE_RADIUS - 10)
   return (
-    <>
-      <svg className="gauge" viewBox="0 0 120 64" role="img" aria-label={summary}>
-        <path className="gauge-segment" style={{ stroke: 'var(--success)' }} d={arc(0, 0.6)} />
-        <path className="gauge-segment" style={{ stroke: 'var(--warning)' }} d={arc(0.6, 0.85)} />
-        <path className="gauge-segment" style={{ stroke: 'var(--primary)' }} d={arc(0.85, 1)} />
-        {limit !== null && fraction > 0 && (
-          <path className={`gauge-progress ${level}`} d={arc(0, Math.max(fraction, 0.02))} />
+    <div className="gauge-wrap" data-fraction={target.toFixed(2)} role="img" aria-label={summary}>
+      <svg className="gauge" viewBox="0 0 120 64" aria-hidden="true">
+        {GAUGE_SEGMENTS.map((segment) => (
+          <path key={`track-${segment.from}`} className="gauge-track" style={{ stroke: segment.tone }}
+            d={gaugeArc(segment.from, segment.to, GAUGE_RADIUS)} />
+        ))}
+        {GAUGE_SEGMENTS.map((segment) => {
+          const part = Math.min(1, Math.max(0, (fill - segment.from) / (segment.to - segment.from)))
+          if (part <= 0) return null
+          return (
+            <path key={segment.from} className="gauge-fill" style={{ stroke: segment.tone }}
+              pathLength={1} strokeDasharray={`${part} 1`}
+              d={gaugeArc(segment.from, segment.to, GAUGE_RADIUS)} />
+          )
+        })}
+        {live > 0 && (
+          <path className="gauge-live" pathLength={1} strokeDasharray={`${Math.min(live, 1)} 1`}
+            d={gaugeArc(0, 1, INNER_RADIUS)} />
         )}
+        <line className="gauge-needle" x1={GAUGE_CENTER.x} y1={GAUGE_CENTER.y} x2={needleX} y2={needleY} />
+        <circle className="gauge-hub" cx={GAUGE_CENTER.x} cy={GAUGE_CENTER.y} r={3} />
       </svg>
-      <p className="gauge-legend">{limit === null ? 'Unlimited' : `${formatSpeed(speed)} of ${formatSpeed(limit)}`}</p>
-    </>
+      <p className="gauge-legend">{limit === null ? 'Unlimited' : formatSpeed(Math.max(Math.round(shown), 0))}</p>
+    </div>
   )
 }
 
@@ -132,5 +206,48 @@ export function CustomLimit({ busy, onApply }: {
       </div>
       {error && <p className="error small" role="alert">{error}</p>}
     </div>
+  )
+}
+
+/** Rename dialog shared by the downloads and completed pages; selects the stem, keeps the extension. */
+export function RenameFile({ job, onClose, onSaved }: {
+  job: Job
+  onClose: () => void
+  onSaved?: (name: string) => void
+}) {
+  const [name, setName] = useState(job.filename ?? job.label)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function submit() {
+    setBusy(true)
+    setError('')
+    try {
+      const final = await transfers.rename(job.id, name)
+      onSaved?.(final)
+      onClose()
+    } catch (problem) {
+      setError(faultMessage(problem))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal title="Rename file" onClose={onClose} busy={busy}>
+      <form className="dialog-form" onSubmit={(event) => { event.preventDefault(); void submit() }}>
+        <label>File name
+          <input aria-label="File name" value={name} autoFocus required
+            onChange={(event) => setName(event.target.value)}
+            onFocus={(event) => {
+              const dot = event.currentTarget.value.lastIndexOf('.')
+              event.currentTarget.setSelectionRange(0, dot > 0 ? dot : event.currentTarget.value.length)
+            }} />
+        </label>
+        {error && <p className="error" role="alert">{error}</p>}
+        <div className="dialog-actions">
+          <button type="button" className="button" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="button primary" disabled={busy || !name.trim()}>Rename</button>
+        </div>
+      </form>
+    </Modal>
   )
 }

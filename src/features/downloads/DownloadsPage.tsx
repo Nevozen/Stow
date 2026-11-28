@@ -1,4 +1,4 @@
-import { Ban, Download, FolderOpen, Gauge, PauseCircle, PlayCircle, Trash2 } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Ban, Download, FolderOpen, Gauge, PauseCircle, PlayCircle, Trash2 } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Confirm } from '../../components/Confirm.tsx'
 import { EmptyState, IconButton, SearchBox, SegmentedControl } from '../../components/controls.tsx'
@@ -6,12 +6,14 @@ import type { Action } from '../../components/controls.tsx'
 import { formatSpeed } from '../../lib/format.ts'
 import { faultMessage, library } from '../../lib/library.ts'
 import type { Settings } from '../../lib/models.ts'
-import { itemJobs, transfers } from '../../lib/transfers.ts'
+import { SORT_KEYS, sortJobs } from '../../lib/sort.ts'
+import type { SortChoice, SortKey } from '../../lib/sort.ts'
+import { itemJobs, nonterminal, transfers } from '../../lib/transfers.ts'
 import type { Job } from '../../lib/transfers.ts'
 import { BrowserFallback } from './BrowserHandoff.tsx'
 import { TransferRow } from './TransferRow.tsx'
 import type { RowHandlers } from './TransferRow.tsx'
-import { CustomLimit, PauseRestart, SPEED_PRESETS, SpeedChart, SpeedGauge, needsPauseConfirm, stopped } from './transferUi.tsx'
+import { CustomLimit, PauseRestart, RenameFile, SPEED_PRESETS, SpeedChart, SpeedGauge, needsPauseConfirm, stopped } from './transferUi.tsx'
 
 type Filter = 'all' | 'active' | 'paused' | 'stopped'
 
@@ -20,6 +22,26 @@ type Confirmation =
   | { kind: 'pause'; job: Job }
   | { kind: 'pauseAll'; restarting: number }
   | { kind: 'clear'; count: number }
+  | { kind: 'rename'; job: Job }
+
+const SORT_STORAGE = 'stow:downloads-sort'
+
+function loadSort(): SortChoice {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SORT_STORAGE) ?? '') as Partial<SortChoice>
+    if (saved && SORT_KEYS.some(({ value }) => value === saved.key)
+      && (saved.direction === 'asc' || saved.direction === 'desc')) {
+      return saved as SortChoice
+    }
+  } catch { /* fall through to the default */ }
+  return { key: 'added', direction: 'desc' }
+}
+
+const PRIORITIES: readonly { value: Job['priority']; label: string }[] = [
+  { value: 'high', label: 'High' },
+  { value: 'normal', label: 'Normal' },
+  { value: 'low', label: 'Low' },
+]
 
 export interface DownloadPageProps {
   jobs: Job[] | null
@@ -63,7 +85,13 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
   const [confirm, setConfirm] = useState<Confirmation>()
   const [browser, setBrowser] = useState<Job>()
   const [limitBusy, setLimitBusy] = useState(false)
+  const [sort, setSort] = useState<SortChoice>(loadSort)
   const { latest, completed } = itemJobs(jobs ?? [])
+
+  function updateSort(next: SortChoice) {
+    setSort(next)
+    localStorage.setItem(SORT_STORAGE, JSON.stringify(next))
+  }
 
   const all = (jobs ?? []).filter((job) => job.state !== 'completed')
   const byState = (states: Filter) =>
@@ -72,11 +100,11 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
       : states === 'paused' ? all.filter((job) => job.state === 'paused')
       : all.filter(stopped)
   const term = search.trim().toLowerCase()
-  const shown = byState(filter).filter((job) =>
+  const shown = sortJobs(byState(filter).filter((job) =>
     !term
     || (job.filename ?? '').toLowerCase().includes(term)
     || job.label.toLowerCase().includes(term)
-    || job.host.toLowerCase().includes(term))
+    || job.host.toLowerCase().includes(term)), sort)
   const downloading = all.filter((job) => job.state === 'downloading')
   const queued = all.filter((job) => job.state === 'queued')
   const pausedCount = all.filter((job) => job.state === 'paused').length
@@ -104,6 +132,16 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
   function menu(job: Job): Action[] {
     const itemId = job.itemId
     const items: Action[] = []
+    if (job.canPause) items.push({ label: 'Pause', run: () => handlers.onPause(job) })
+    if (job.canResume) items.push({ label: 'Resume', run: () => handlers.onResume(job) })
+    if (handlers.canRetry(job)) items.push({ label: 'Retry', run: () => handlers.onRetry(job) })
+    if (job.source === 'http' && nonterminal(job)) {
+      for (const { value, label } of PRIORITIES) {
+        items.push({ label, checked: job.priority === value, run: () => void run(() => transfers.setPriority(job.id, value)) })
+      }
+      items.push({ label: 'Rename…', run: () => setConfirm({ kind: 'rename', job }) })
+    }
+    items.push({ label: 'Open download folder', run: () => void run(() => transfers.openFolder()) })
     if (itemId) {
       items.push(
         { label: 'Copy link', run: () => void run(async () => navigator.clipboard.writeText(await library.originalUrl(itemId)), 'Link copied.') },
@@ -113,8 +151,9 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
         items.push({ label: 'Download via browser', run: () => setBrowser(job) })
       }
     }
+    if (nonterminal(job)) items.push({ label: 'Cancel download', danger: true, run: () => handlers.onCancel(job) })
     if (stopped(job)) {
-      items.push({ label: 'Remove from list', danger: true, run: () => void run(() => transfers.clear([job.id])) })
+      items.push({ label: 'Remove from list', danger: true, run: () => void run(() => transfers.remove([job.id])) })
     }
     return items
   }
@@ -215,6 +254,20 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
               label: <>{label} <span className="segment-count">{byState(value).length}</span></>,
             }))} />
           {all.length > 0 && <SearchBox label="Search downloads" value={search} onChange={setSearch} />}
+          {all.length > 0 && (
+            <div className="sort-control">
+              <select aria-label="Sort downloads" value={sort.key}
+                onChange={(event) => updateSort({ ...sort, key: event.target.value as SortKey })}>
+                {SORT_KEYS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+              </select>
+              <IconButton label={sort.direction === 'asc' ? 'Sort ascending' : 'Sort descending'}
+                onClick={() => updateSort({ ...sort, direction: sort.direction === 'asc' ? 'desc' : 'asc' })}>
+                {sort.direction === 'asc'
+                  ? <ArrowUpNarrowWide size={16} aria-hidden="true" />
+                  : <ArrowDownWideNarrow size={16} aria-hidden="true" />}
+              </IconButton>
+            </div>
+          )}
         </div>
         {!jobs && !error && <p className="muted" role="status">Loading transfers...</p>}
         {jobs && shown.length === 0 && (
@@ -256,10 +309,14 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
             {' '}can&apos;t resume and will restart from the beginning.</p>
         </Confirm>
       )}
+      {confirm?.kind === 'rename' && (
+        <RenameFile job={confirm.job} onClose={() => setConfirm(undefined)}
+          onSaved={() => { setConfirm(undefined); void refresh() }} />
+      )}
       {confirm?.kind === 'clear' && (
         <Confirm title="Remove stopped transfers?" action="Remove from list" danger
           onClose={() => setConfirm(undefined)}
-          onConfirm={async () => { await transfers.clear(byState('stopped').map((job) => job.id)); await refresh() }}>
+          onConfirm={async () => { await transfers.remove(byState('stopped').map((job) => job.id)); await refresh() }}>
           <p>Remove {confirm.count === 1 ? '1 stopped transfer' : `${confirm.count} stopped transfers`} from the list? Downloaded files and saved links stay in place.</p>
         </Confirm>
       )}

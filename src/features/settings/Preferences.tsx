@@ -1,21 +1,26 @@
 import { useState } from 'react'
+import { Confirm } from '../../components/Confirm.tsx'
 import { Toggle } from '../../components/controls.tsx'
 import { formatSpeed } from '../../lib/format.ts'
 import { faultMessage } from '../../lib/library.ts'
 import type { Layout, Settings, Theme } from '../../lib/models.ts'
 import { CustomLimit, SPEED_PRESETS } from '../downloads/transferUi.tsx'
 
-export function Preferences({ settings, version, onChange, onChooseDirectory, onConcurrency, onSpeedLimit }: {
+export function Preferences({ settings, version, onChange, onChooseDirectory, onConcurrency, onSpeedLimit, onConnections, onRememberSessions, onForgetSessions }: {
   settings: Settings
   version: string
   onChange: (settings: Partial<Pick<Settings, 'theme' | 'layout'>>) => Promise<void>
   onChooseDirectory: (useDefault: boolean) => Promise<void>
   onConcurrency: (value: number) => Promise<void>
   onSpeedLimit: (value: number | null) => Promise<void>
+  onConnections: (value: number) => Promise<void>
+  onRememberSessions: (value: boolean) => Promise<void>
+  onForgetSessions: () => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [customLimit, setCustomLimit] = useState(false)
+  const [forgetSessions, setForgetSessions] = useState(false)
   async function update(action: () => Promise<void>) {
     setBusy(true)
     setError('')
@@ -56,6 +61,15 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
             </select>
           </div>
           <div className="settings-row">
+            <div><label htmlFor="connections">Connections per download</label><p>More connections can speed up servers that allow it.</p></div>
+            <select id="connections" value={settings.connections} disabled={busy} onChange={(event) => {
+              const value = Number(event.target.value)
+              void update(() => onConnections(value))
+            }}>
+              {Array.from({ length: 16 }, (_, index) => index + 1).map((value) => <option key={value} value={value}>{value}</option>)}
+            </select>
+          </div>
+          <div className="settings-row">
             <div><label>Limit download speed</label></div>
             <Toggle label="Limit download speed" checked={limit !== null} disabled={busy}
               onChange={(on) => void update(() => onSpeedLimit(on ? (limit ?? 1024 * 1024) : null))} />
@@ -90,6 +104,15 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
         <h2 id="browser-heading">Browser handoff</h2>
         <div className="group">
           <div className="settings-row">
+            <div><label>Remember browser sessions</label><p>Saves the file URL, its cookies, and the browser user agent — encrypted with Windows for your account — so repeats can download without opening the browser.</p></div>
+            <Toggle label="Remember browser sessions" checked={settings.rememberSessions} disabled={busy}
+              onChange={(on) => void update(() => onRememberSessions(on))} />
+          </div>
+          <div className="settings-row">
+            <div><label>Forget saved sessions</label><p>Deletes every saved browser session. Turning off remembering removes them too.</p></div>
+            <button className="button" type="button" disabled={busy} onClick={() => setForgetSessions(true)}>Forget sessions</button>
+          </div>
+          <div className="settings-row">
             <p className="muted">To track a download from a site that needs a browser, install the optional Stow companion for Chrome, Edge, or Brave. See the setup steps in the README.</p>
           </div>
         </div>
@@ -121,6 +144,13 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
         <h2>About</h2>
         <div className="group"><div className="settings-row"><p className="muted">Stow {version}</p></div></div>
       </section>}
+      {forgetSessions && (
+        <Confirm title="Forget saved sessions?" action="Forget sessions" danger
+          onClose={() => setForgetSessions(false)}
+          onConfirm={async () => { await onForgetSessions() }}>
+          <p>Delete every saved browser session? Links that need one will ask you to use the browser again.</p>
+        </Confirm>
+      )}
     </>
   )
 }

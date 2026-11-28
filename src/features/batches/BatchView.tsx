@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, Download, File, Grid2X2, Link2, List, Pencil, Plus, Search, X } from 'lucide-react'
+import { ArrowLeft, Check, Download, File, Grid2X2, KeyRound, Link2, List, Pencil, Plus, Search, X } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { Confirm } from '../../components/Confirm.tsx'
 import { Actions, EmptyState, IconButton, SearchBox } from '../../components/controls.tsx'
@@ -8,7 +8,7 @@ import { faultMessage, library } from '../../lib/library.ts'
 import type { Batch, BatchDetail, Item, Layout } from '../../lib/models.ts'
 import { changeSelection } from '../../lib/selection.ts'
 import { itemJobs, nonterminal, stateLabel, transfers } from '../../lib/transfers.ts'
-import type { Intent, Job, Preview } from '../../lib/transfers.ts'
+import type { Intent, Job, Preview, Priority } from '../../lib/transfers.ts'
 import { useLoad } from '../../lib/useLoad.ts'
 import { BrowserFallback } from '../downloads/BrowserHandoff.tsx'
 import { PauseRestart, needsPauseConfirm } from '../downloads/transferUi.tsx'
@@ -56,6 +56,7 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
   const [savingLayout, setSavingLayout] = useState(false)
   const [watchJob, setWatchJob] = useState<string | null>(null)
   const [browserItem, setBrowserItem] = useState<Item>()
+  const [startPriority, setStartPriority] = useState<Priority>('normal')
   const term = search.trim().toLowerCase()
   const visible = items.filter((item) => item.displayLabel.toLowerCase().includes(term) || item.host.toLowerCase().includes(term))
   const visibleIds = visible.map(({ id }) => id)
@@ -89,7 +90,10 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
     await perform(async () => {
       const result = await transfers.preview(batch.id, ids)
       if (result.ids.length === 0) setNotice('No eligible links. Active, completed, and retry-only links are skipped.')
-      else setModal({ preview: result })
+      else {
+        setStartPriority('normal')
+        setModal({ preview: result })
+      }
     })
   }
 
@@ -175,7 +179,14 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
                 <div className="item-name">
                   <File className="file-icon" size={18} aria-hidden="true" />
                   <div className="item-label">
-                    <span className="truncate" title={item.displayLabel}>{item.displayLabel}</span>
+                    <span className="truncate" title={item.displayLabel}>{item.displayLabel}
+                      {item.hasSession && (
+                        <span className="session-icon" role="img" aria-label="Saved browser session"
+                          title="Saved browser session — downloads without opening the browser">
+                          <KeyRound size={12} aria-hidden="true" />
+                        </span>
+                      )}
+                    </span>
                     <small className="item-subtitle truncate muted">{item.host}</small>
                   </div>
                 </div>
@@ -200,6 +211,10 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
                       await navigator.clipboard.writeText(url)
                     }, 'Link copied.') },
                     { label: 'Open in browser', run: () => void perform(() => library.openLink(item.id)) },
+                    ...(item.hasSession ? [{ label: 'Forget saved session', run: () => void perform(async () => {
+                      await library.forgetSessions(item.id)
+                      await reload()
+                    }, 'Session forgotten.') }] : []),
                     { label: 'Move up', disabled: positions.get(item.id) === 0,
                       run: () => void perform(async () => { await library.moveLink(item.id, 'up'); await reload() }, 'Link moved up.') },
                     { label: 'Move down', disabled: positions.get(item.id) === items.length - 1,
@@ -260,11 +275,19 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
       </Confirm>}
       {modal && typeof modal === 'object' && 'preview' in modal && <Confirm title="Start downloads?" action="Start downloads"
         onClose={() => setModal(undefined)} onConfirm={async () => {
-          const result = await transfers.startBatch(batch.id, modal.preview.ids)
+          const result = await transfers.startBatch(batch.id, modal.preview.ids, startPriority)
           await refreshJobs()
           setNotice(`${counted(result.started, 'download')} requested${result.skipped ? `; ${result.skipped} skipped` : ''}.`)
         }}>
         <p>{counted(modal.preview.ids.length, 'eligible link')}. Known total: {formatBytes(modal.preview.knownBytes)}.</p>
+        <label className="offer-field">Priority
+          <select aria-label="Priority" value={startPriority}
+            onChange={(event) => setStartPriority(event.target.value as Priority)}>
+            <option value="high">High</option>
+            <option value="normal">Normal</option>
+            <option value="low">Low</option>
+          </select>
+        </label>
         {modal.preview.knownBytes > 0 && <p className="muted small">Known sizes come from previous attempts and may change.</p>}
         {modal.preview.unknownCount > 0 && <p className="warning-text">{counted(modal.preview.unknownCount, 'link')} with unknown size.</p>}
         {modal.preview.skipped > 0 && <p className="muted">{counted(modal.preview.skipped, 'link')} skipped.</p>}

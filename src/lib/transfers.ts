@@ -3,6 +3,7 @@ import type { Settings } from './models.ts'
 
 export type JobState = 'queued' | 'downloading' | 'paused' | 'completed' | 'failed' | 'canceled' | 'interrupted' | 'requires_browser'
 export type Intent = 'start' | 'retry' | 'redownload'
+export type Priority = 'low' | 'normal' | 'high'
 
 export interface Job {
   id: string
@@ -11,6 +12,7 @@ export interface Job {
   host: string
   state: JobState
   source: 'http' | 'browser'
+  priority: Priority
   filename: string | null
   downloadedBytes: number
   totalBytes: number | null
@@ -48,22 +50,29 @@ export interface BrowserPrompt {
 
 export const transfers = {
   jobs: () => invoke<Job[]>('list_jobs'),
-  start: (itemId: string, intent: Intent) => invoke<Enqueued>('start_item', { itemId, intent }),
+  start: (itemId: string, intent: Intent, priority?: Priority) =>
+    invoke<Enqueued>('start_item', { itemId, intent, priority: priority ?? null }),
   preview: (batchId: string, ids: string[] | null) => invoke<Preview>('preview_batch', { batchId, ids }),
-  startBatch: (batchId: string, ids: string[]) => invoke<Enqueued>('start_batch', { batchId, ids }),
+  startBatch: (batchId: string, ids: string[], priority?: Priority) =>
+    invoke<Enqueued>('start_batch', { batchId, ids, priority: priority ?? null }),
   pause: (id: string) => invoke<void>('pause_job', { id }),
   resume: (id: string) => invoke<void>('resume_job', { id }),
   pauseAll: () => invoke<number>('pause_all'),
   resumeAll: () => invoke<number>('resume_all'),
-  clear: (ids: string[]) => invoke<number>('clear_jobs', { ids }),
+  remove: (ids: string[], deleteFiles = false) => invoke<number>('remove_jobs', { ids, deleteFiles }),
+  setPriority: (id: string, priority: Priority) => invoke<void>('set_job_priority', { id, priority }),
+  rename: (id: string, name: string) => invoke<string>('rename_job', { id, name }),
+  moveFile: (id: string) => invoke<boolean>('move_job_file', { id }),
   cancel: (id: string) => invoke<void>('cancel_job', { id }),
   openFolder: () => invoke<void>('open_download_folder'),
   updateSpeedLimit: (value: number | null) => invoke<Settings>('update_speed_limit', { value }),
+  updateConnections: (value: number) => invoke<Settings>('update_connections', { value }),
   stopAndExit: () => invoke<void>('stop_and_exit'),
   openFile: (id: string) => invoke<void>('open_downloaded_file', { id }),
   reveal: (id: string) => invoke<void>('reveal_downloaded_file', { id }),
   continueInBrowser: (itemId: string) => invoke<void>('continue_browser_download', { itemId }),
-  decideBrowser: (id: string, accept: boolean) => invoke<void>('decide_browser_download', { id, accept }),
+  decideBrowser: (id: string, accept: boolean, filename?: string, priority?: Priority) =>
+    invoke<void>('decide_browser_download', { id, accept, filename: filename ?? null, priority: priority ?? null }),
 }
 
 export const stateLabel: Record<JobState, string> = {

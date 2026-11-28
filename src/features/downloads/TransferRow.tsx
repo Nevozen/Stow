@@ -1,6 +1,9 @@
-import { Pause, Play, RotateCw, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Pause, Play, RotateCw, X } from 'lucide-react'
+import { useState } from 'react'
 import { Actions, IconButton } from '../../components/controls.tsx'
 import type { Action } from '../../components/controls.tsx'
+import { ContextMenu, rowMenuProps } from '../../components/ContextMenu.tsx'
+import type { MenuState } from '../../components/ContextMenu.tsx'
 import { formatBytes, formatEta, formatSpeed } from '../../lib/format.ts'
 import { nonterminal, stateLabel } from '../../lib/transfers.ts'
 import type { Job } from '../../lib/transfers.ts'
@@ -40,15 +43,21 @@ export function progressText(job: Job): string {
 
 export function TransferRow({ job, handlers }: { job: Job; handlers: RowHandlers }) {
   const name = job.filename ?? job.label
-  const menu = handlers.menu(job)
   const status = progressText(job)
   const failing = job.state === 'failed' || job.state === 'interrupted' || job.state === 'requires_browser'
+  const [contextMenu, setContextMenu] = useState<MenuState>()
   return (
-    <li className="transfer-row" key={job.id}>
+    <li className="transfer-row" tabIndex={0} {...rowMenuProps(setContextMenu, () => handlers.menu(job), job.label)}>
       <FileTile name={name} />
       <div className="transfer-description">
         <div className="transfer-title">
           <span className="truncate" title={name}>{name}</span>
+          {job.priority === 'high' && (
+            <span className="priority-chip high"><ArrowUp size={11} aria-hidden="true" /> High</span>
+          )}
+          {job.priority === 'low' && (
+            <span className="priority-chip low"><ArrowDown size={11} aria-hidden="true" /> Low</span>
+          )}
           <span className={`chip state-${job.source === 'browser' ? 'browser' : job.state}`}>{stateLabel[job.state]}</span>
         </div>
         <p className="small muted truncate" title={job.filename ? `${job.label} - ${job.host}` : job.host}>
@@ -85,8 +94,9 @@ export function TransferRow({ job, handlers }: { job: Job; handlers: RowHandlers
             <X size={15} aria-hidden="true" />
           </IconButton>
         )}
-        {menu.length > 0 && <Actions label={`Actions for ${job.label}`} items={menu} />}
+        {handlers.menu(job).length > 0 && <Actions label={`Actions for ${job.label}`} items={handlers.menu(job)} />}
       </div>
+      {contextMenu && <ContextMenu {...contextMenu} onClose={() => setContextMenu(undefined)} />}
     </li>
   )
 }

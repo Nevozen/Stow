@@ -309,3 +309,85 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 @media (prefers-reduced-motion: reduce) {
   .button { transition: none; }
 }
+
+/* Right-click / ⋯ context menus */
+.context-menu {
+  position: fixed;
+  position-area: none;
+  position-try-fallbacks: none;
+  z-index: 1000;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+.context-menu .menu-check { display: inline-flex; align-items: center; gap: 7px; }
+.context-menu .menu-check svg { flex-shrink: 0; }
+.context-menu .menu-check-blank { display: inline-block; width: 14px; }
+
+.session-icon { display: inline-flex; margin-left: 6px; color: var(--purple); vertical-align: -1px; }
+
+/* Batches overview grid */
+.batch-grid {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+}
+.batch-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+.batch-card:hover { background: var(--card); }
+.batch-cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--panel);
+  overflow: hidden;
+  cursor: pointer;
+}
+.batch-cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.cover-placeholder {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  background: color-mix(in srgb, var(--cover-tone, var(--primary)) 16%, transparent);
+  color: var(--cover-tone, var(--primary));
+}
+.cover-initial { font-size: 28px; font-weight: 700; line-height: 1; }
+.batch-card-body { display: grid; gap: 4px; padding: 10px 12px 12px; }
+.batch-card .card-name {
+  display: block;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-weight: 600;
+}
+.batch-card progress { height: 4px; margin-top: 2px; }
+.batch-card progress.done::-webkit-progress-value { background: var(--success); }
+.batch-card .row-actions { position: absolute; top: 6px; right: 6px; }
+.batch-card .row-actions .icon-button {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--elevated) 82%, transparent);
+}
+
+/* Fields inside confirm dialogs (browser offer, batch start) */
+.offer-fields { display: grid; gap: 10px; margin-block: 10px; }
+.offer-field, .offer-fields label { display: grid; gap: 4px; font-weight: 550; }
+.offer-field select, .offer-fields input { width: 100%; margin-top: 4px; font-weight: 400; }

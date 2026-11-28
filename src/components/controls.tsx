@@ -1,6 +1,8 @@
 import { Ellipsis, Search } from 'lucide-react'
-import { useId, useLayoutEffect, useRef } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
+import { ContextMenu } from './ContextMenu.tsx'
+import type { MenuAction, MenuState } from './ContextMenu.tsx'
 
 export function IconButton({ label, className, children, ...props }: ComponentProps<'button'> & { label: string }) {
   return <button type="button" className={`button icon-button${className ? ` ${className}` : ''}`} aria-label={label} title={label} {...props}>{children}</button>
@@ -79,33 +81,18 @@ export function EmptyState({ icon, title, children }: { icon: ReactNode; title: 
   )
 }
 
-export interface Action {
-  label: string
-  run: () => void
-  disabled?: boolean
-  danger?: boolean
-}
+export type Action = MenuAction
 
 export function Actions({ label, items }: { label: string; items: Action[] }) {
-  const menu = useRef<HTMLDivElement>(null)
-  const trigger = useRef<HTMLButtonElement>(null)
-  const id = useId()
+  const [menu, setMenu] = useState<MenuState>()
   return (
     <>
-      <IconButton ref={trigger} label={label} popoverTarget={id}><Ellipsis size={18} aria-hidden="true" /></IconButton>
-      <div ref={menu} id={id} className="menu-panel" popover="auto" role="group" aria-label={label}>
-        {items.map((action) => (
-          <button key={action.label} type="button" disabled={action.disabled}
-            className={action.danger ? 'danger-text' : undefined}
-            onClick={() => {
-              menu.current?.hidePopover()
-              trigger.current?.focus()
-              action.run()
-            }}>
-            {action.label}
-          </button>
-        ))}
-      </div>
+      <IconButton label={label} aria-haspopup="menu" aria-expanded={menu !== undefined}
+        onClick={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect()
+          setMenu({ x: rect.left, y: rect.bottom + 4, items, label })
+        }}><Ellipsis size={18} aria-hidden="true" /></IconButton>
+      {menu && <ContextMenu {...menu} onClose={() => setMenu(undefined)} />}
     </>
   )
 }

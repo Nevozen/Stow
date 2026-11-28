@@ -8,6 +8,9 @@ export interface Settings {
   downloadDirectory: string | null
   concurrency: number
   speedLimit: number | null
+  connections: number
+  rememberSessions: boolean
+  overviewLayout: Layout
 }
 
 export interface Batch {
@@ -16,6 +19,7 @@ export interface Batch {
   updatedAt: string
   itemCount: number
   completedCount: number
+  thumbnail: string | null
 }
 
 export interface Item {
@@ -23,6 +27,7 @@ export interface Item {
   displayLabel: string
   host: string
   knownSizeBytes: number | null
+  hasSession: boolean
 }
 
 export interface BatchDetail {
