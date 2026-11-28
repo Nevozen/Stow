@@ -4,6 +4,7 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::{
     browser::BrowserState,
+    commands::LibraryState,
     fault::{Fault, Result},
     transfers::{Enqueued, Intent, Job, Preview, Transfers},
 };
@@ -78,6 +79,21 @@ pub fn pause_job(state: State<'_, TransferState>, id: String) -> Result<()> {
 #[tauri::command]
 pub fn resume_job(state: State<'_, TransferState>, id: String) -> Result<()> {
     state.get()?.resume(&id)
+}
+
+#[tauri::command]
+pub fn pause_all(state: State<'_, TransferState>) -> Result<u32> {
+    state.get()?.pause_all()
+}
+
+#[tauri::command]
+pub fn resume_all(state: State<'_, TransferState>) -> Result<u32> {
+    state.get()?.resume_all()
+}
+
+#[tauri::command]
+pub fn clear_jobs(state: State<'_, LibraryState>, ids: Vec<String>) -> Result<u32> {
+    state.get()?.clear_jobs(&ids)
 }
 
 #[tauri::command]

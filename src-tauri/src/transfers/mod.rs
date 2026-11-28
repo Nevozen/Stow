@@ -3,6 +3,7 @@ pub mod files;
 mod history;
 #[cfg(test)]
 mod tests;
+mod throttle;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -18,24 +19,23 @@ use crate::{
 };
 
 pub(crate) use engine::Progress;
-use engine::{HttpEngine, Outcome, Signal};
+use engine::{HttpEngine, Meter, Outcome, Signal};
 pub(crate) use history::End;
 use history::Work;
 pub use history::{Enqueued, Intent, Job, JobState, Preview};
+use throttle::Throttle;
 
 struct Running {
     signal: watch::Sender<Signal>,
-    progress: Arc<Mutex<Progress>>,
+    meter: Arc<Mutex<Meter>>,
 }
 
 impl Running {
-    fn inspect(&self) -> Progress {
-        let mut progress = *self
-            .progress
+    fn inspect(&self) -> (Progress, u64) {
+        self.meter
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        progress.can_pause &= *self.signal.borrow() == Signal::Run;
-        progress
+            .unwrap_or_else(|error| error.into_inner())
+            .inspect()
     }
 }
 
@@ -53,17 +53,20 @@ pub struct Transfers {
     engine: Result<HttpEngine>,
     default_directory: Option<PathBuf>,
     queue: Mutex<Queue>,
+    throttle: Arc<Throttle>,
     idle: Notify,
 }
 
 impl Transfers {
     pub fn open(library: Arc<Library>, default_directory: Option<PathBuf>) -> Result<Arc<Self>> {
         library.reconcile_jobs()?;
+        let speed_limit = library.settings()?.speed_limit;
         Ok(Arc::new(Self {
             library,
             default_directory,
             engine: HttpEngine::new(),
             queue: Mutex::new(Queue::default()),
+            throttle: Arc::new(Throttle::new(speed_limit)),
             idle: Notify::new(),
         }))
     }
@@ -120,10 +123,16 @@ impl Transfers {
             let mut jobs = self.library.jobs()?;
             for job in &mut jobs {
                 if let Some(running) = queue.running.get(&job.id) {
-                    let progress = running.inspect();
+                    let (progress, speed) = running.inspect();
                     job.downloaded_bytes = progress.downloaded;
                     job.total_bytes = progress.total;
-                    job.can_pause = progress.can_pause;
+                    job.resumable = progress.resumable;
+                    job.can_pause = *running.signal.borrow() == Signal::Run;
+                    job.speed_bytes = Some(speed);
+                } else if queue.pending.iter().any(|work| work.id == job.id) {
+                    job.can_pause = true;
+                } else if let Some(work) = queue.paused.get(&job.id) {
+                    job.resumable = work.partial.is_some();
                 }
             }
             jobs
@@ -140,13 +149,90 @@ impl Transfers {
     }
 
     pub fn pause(&self, id: &str) -> Result<()> {
-        let queue = self.lock()?;
-        let running = queue.running.get(id).ok_or(Fault::JOB_STATE)?;
-        if !running.inspect().can_pause {
-            return Err(Fault::CANNOT_PAUSE);
+        let mut queue = self.lock()?;
+        if let Some(running) = queue.running.get(id) {
+            if *running.signal.borrow() != Signal::Run {
+                return Err(Fault::JOB_STATE);
+            }
+            running.signal.send_replace(Signal::Pause);
+            return Ok(());
         }
-        running.signal.send_replace(Signal::Pause);
-        Ok(())
+        if let Some(index) = queue.pending.iter().position(|work| work.id == id) {
+            let job = self.library.job(id)?;
+            self.change(id, JobState::Queued, JobState::Paused, job.progress(), None)?;
+            let work = queue.pending.remove(index).expect("checked pending job");
+            queue.paused.insert(id.to_owned(), work);
+            return Ok(());
+        }
+        Err(Fault::JOB_STATE)
+    }
+
+    pub fn pause_all(&self) -> Result<u32> {
+        let mut queue = self.lock()?;
+        let mut paused = 0;
+        for running in queue.running.values() {
+            if *running.signal.borrow() == Signal::Run {
+                running.signal.send_replace(Signal::Pause);
+                paused += 1;
+            }
+        }
+        let mut failure = None;
+        for work in std::mem::take(&mut queue.pending) {
+            let result = self.library.job(&work.id).and_then(|job| {
+                self.change(
+                    &work.id,
+                    JobState::Queued,
+                    JobState::Paused,
+                    job.progress(),
+                    None,
+                )
+            });
+            if result.is_ok() {
+                paused += 1;
+                queue.paused.insert(work.id.clone(), work);
+            } else {
+                failure = failure.or(result.err());
+                queue.pending.push_back(work);
+            }
+        }
+        if let Some(error) = failure {
+            queue.failure = Some(error);
+        }
+        Ok(paused)
+    }
+
+    pub fn resume_all(self: &Arc<Self>) -> Result<u32> {
+        let mut queue = self.lock()?;
+        if queue.closing {
+            return Err(Fault::JOB_STATE);
+        }
+        let order: Vec<String> = self
+            .library
+            .jobs()?
+            .into_iter()
+            .rev()
+            .filter_map(|job| queue.paused.contains_key(&job.id).then_some(job.id))
+            .collect();
+        let mut resumed = 0;
+        for id in order {
+            let job = self.library.job(&id)?;
+            if self
+                .change(
+                    &id,
+                    JobState::Paused,
+                    JobState::Queued,
+                    job.progress(),
+                    None,
+                )
+                .is_ok()
+                && let Some(work) = queue.paused.remove(&id)
+            {
+                queue.pending.push_back(work);
+                resumed += 1;
+            }
+        }
+        self.pump(&mut queue, self.library.settings()?.concurrency)?;
+        Ok(resumed)
     }
 
     pub fn resume(self: &Arc<Self>, id: &str) -> Result<()> {
@@ -263,6 +349,24 @@ impl Transfers {
         self.library.settings()
     }
 
+    pub fn update_speed_limit(&self, value: Option<u64>) -> Result<Settings> {
+        if value.is_some_and(|rate| !(16_384..=1_073_741_824).contains(&rate)) {
+            return Err(Fault::new(
+                "invalid_speed_limit",
+                "Choose a speed limit between 16 KiB/s and 1 GiB/s.",
+            ));
+        }
+        self.library.write(|tx| {
+            tx.execute(
+                "UPDATE settings SET speed_limit = ?1 WHERE singleton = 1",
+                [value.map(|rate| rate as i64)],
+            )?;
+            Ok(())
+        })?;
+        self.throttle.set_rate(value);
+        self.library.settings()
+    }
+
     fn pump(self: &Arc<Self>, queue: &mut Queue, limit: u8) -> Result<()> {
         if queue.closing || queue.pending.is_empty() {
             return Ok(());
@@ -287,15 +391,16 @@ impl Transfers {
                 return Err(error);
             }
             let (signal, listen) = watch::channel(Signal::Run);
-            let progress = Arc::new(Mutex::new(initial));
+            let meter = Arc::new(Mutex::new(Meter::new(initial)));
             queue.running.insert(
                 work.id.clone(),
                 Running {
                     signal,
-                    progress: Arc::clone(&progress),
+                    meter: Arc::clone(&meter),
                 },
             );
             let engine = engine.clone();
+            let throttle = Arc::clone(&self.throttle);
             let transfers = Arc::clone(self);
             tauri::async_runtime::spawn(async move {
                 let Work {
@@ -305,7 +410,7 @@ impl Transfers {
                     partial,
                 } = work;
                 let outcome = engine
-                    .receive(&url, &directory, partial, &progress, listen)
+                    .receive(&url, &directory, partial, &meter, &throttle, listen)
                     .await;
                 transfers.finish(
                     Work {
@@ -327,7 +432,7 @@ impl Transfers {
             return;
         };
         let signal = *running.signal.borrow();
-        let progress = running.inspect();
+        let (progress, _) = running.inspect();
         let id = work.id.clone();
         let result = match (signal, outcome) {
             (Signal::Cancel, _) => self.change(
@@ -373,6 +478,23 @@ impl Transfers {
                 );
                 if result.is_ok() {
                     work.partial = Some(partial);
+                    queue.paused.insert(id, work);
+                }
+                result
+            }
+            (_, Outcome::Restart) => {
+                let result = self.change(
+                    &id,
+                    JobState::Downloading,
+                    JobState::Paused,
+                    Progress {
+                        downloaded: 0,
+                        total: progress.total,
+                        resumable: false,
+                    },
+                    None,
+                );
+                if result.is_ok() {
                     queue.paused.insert(id, work);
                 }
                 result

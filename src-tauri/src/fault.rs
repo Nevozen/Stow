@@ -107,10 +107,6 @@ impl Fault {
         "job_state",
         "The transfer has changed. Refresh and try again.",
     );
-    pub const CANNOT_PAUSE: Self = Self::new(
-        "cannot_pause",
-        "This download cannot be safely paused yet. The server must support validated byte ranges.",
-    );
     pub const ITEM_BUSY: Self = Self::new(
         "item_busy",
         "Cancel active transfers before removing these links.",

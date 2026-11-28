@@ -272,7 +272,7 @@ impl Browser {
                     let progress = file.as_ref().map_or(*current, |file| Progress {
                         downloaded: file.bytes,
                         total: Some(file.bytes),
-                        can_pause: false,
+                        resumable: false,
                     });
                     self.finish(id, state, progress, fault, file.as_ref())?;
                     *capture = None;
@@ -425,7 +425,7 @@ fn progress(downloaded: u64, total: Option<u64>) -> Result<Progress> {
     Ok(Progress {
         downloaded,
         total,
-        can_pause: false,
+        resumable: false,
     })
 }
 

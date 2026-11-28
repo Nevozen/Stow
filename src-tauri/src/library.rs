@@ -14,7 +14,7 @@ use crate::{
     link::{Link, name},
 };
 
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const BATCH_COLUMNS: &str = "b.id, b.name, b.updated_at, \
     (SELECT count(*) FROM items i WHERE i.batch_id = b.id),
@@ -88,6 +88,7 @@ pub struct Settings {
     pub layout: Layout,
     pub download_directory: Option<String>,
     pub concurrency: u8,
+    pub speed_limit: Option<u64>,
 }
 
 pub struct Library {
@@ -135,6 +136,10 @@ impl Library {
         if version < 3 {
             tx.execute_batch(include_str!("../migrations/003-browser.sql"))?;
             tx.pragma_update(None, "user_version", 3)?;
+        }
+        if version < 4 {
+            tx.execute_batch(include_str!("../migrations/004-speed-limit.sql"))?;
+            tx.pragma_update(None, "user_version", 4)?;
         }
         tx.commit()?;
         Ok(Self {
@@ -394,7 +399,7 @@ fn touch(conn: &Connection, batch_id: &str) -> Result<()> {
 
 fn settings(conn: &Connection) -> Result<Settings> {
     Ok(conn.query_row(
-        "SELECT theme, layout, download_directory, concurrency FROM settings WHERE singleton = 1",
+        "SELECT theme, layout, download_directory, concurrency, speed_limit FROM settings WHERE singleton = 1",
         [],
         |row| {
             Ok(Settings {
@@ -402,6 +407,7 @@ fn settings(conn: &Connection) -> Result<Settings> {
                 layout: row.get(1)?,
                 download_directory: row.get(2)?,
                 concurrency: row.get(3)?,
+                speed_limit: row.get::<_, Option<i64>>(4)?.map(|rate| rate as u64),
             })
         },
     )?)
@@ -476,6 +482,7 @@ mod tests {
                 layout: Layout::Grid,
                 download_directory: None,
                 concurrency: 2,
+                speed_limit: None,
             }
         );
         assert_eq!(
@@ -546,6 +553,7 @@ mod tests {
                 layout: Layout::Grid,
                 download_directory: None,
                 concurrency: 2,
+                speed_limit: None,
             }
         );
         assert_eq!(library.create_batch().unwrap().name, "Batch 4");

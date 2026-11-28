@@ -89,6 +89,35 @@ pub fn update_concurrency(transfers: State<'_, TransferState>, value: u8) -> Res
     transfers.get()?.update_concurrency(value)
 }
 
+#[tauri::command]
+pub fn update_speed_limit(
+    transfers: State<'_, TransferState>,
+    value: Option<u64>,
+) -> Result<Settings> {
+    transfers.get()?.update_speed_limit(value)
+}
+
+#[tauri::command]
+pub fn open_download_folder(
+    state: State<'_, LibraryState>,
+    transfers: State<'_, TransferState>,
+) -> Result<()> {
+    let directory = state
+        .get()?
+        .settings()?
+        .download_directory
+        .map(PathBuf::from)
+        .or_else(|| {
+            transfers
+                .get()
+                .ok()
+                .and_then(|transfers| transfers.default_directory().map(Path::to_owned))
+        })
+        .ok_or(Fault::STORAGE)?;
+    tauri_plugin_opener::open_path(directory.to_str().ok_or(Fault::STORAGE)?, None::<&str>)
+        .map_err(|_| Fault::new("open_folder", "Windows could not open the download folder."))
+}
+
 fn managed_file(library: &Library, id: &str) -> Result<PathBuf> {
     let job = library.job(id)?;
     let path = job.path().ok_or(Fault::NOT_FOUND)?;

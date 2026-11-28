@@ -42,7 +42,7 @@ impl JobState {
         use JobState::*;
         matches!(
             (self, next),
-            (Queued, Downloading | Canceled | Interrupted)
+            (Queued, Downloading | Paused | Canceled | Interrupted)
                 | (
                     Downloading,
                     Paused | Completed | Failed | Canceled | Interrupted | RequiresBrowser
@@ -78,6 +78,8 @@ pub struct Job {
     pub created_at: String,
     pub finished_at: Option<String>,
     pub can_pause: bool,
+    pub resumable: bool,
+    pub speed_bytes: Option<u64>,
     pub missing: bool,
 }
 
@@ -90,7 +92,7 @@ impl Job {
         Progress {
             downloaded: self.downloaded_bytes,
             total: self.total_bytes,
-            can_pause: false,
+            resumable: false,
         }
     }
 }
@@ -156,6 +158,22 @@ impl Library {
             [id],
             from_row,
         )?)
+    }
+
+    pub fn clear_jobs(&self, ids: &[String]) -> Result<u32> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let placeholders = vec!["?"; ids.len()].join(",");
+        self.write(|tx| {
+            Ok(tx.execute(
+                &format!(
+                    "DELETE FROM download_jobs WHERE id IN ({placeholders})
+                     AND state IN ('failed', 'canceled', 'interrupted', 'requires_browser')"
+                ),
+                rusqlite::params_from_iter(ids),
+            )? as u32)
+        })
     }
 
     pub fn preview(&self, batch: &str, selected: Option<Vec<String>>) -> Result<Preview> {
@@ -331,6 +349,8 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         finished_at: row.get(11)?,
         source: row.get(12)?,
         can_pause: false,
+        resumable: false,
+        speed_bytes: None,
         missing: false,
     })
 }

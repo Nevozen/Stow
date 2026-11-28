@@ -1,4 +1,10 @@
-use std::{future::Future, path::Path, sync::Mutex, time::Duration};
+use std::{
+    collections::VecDeque,
+    future::Future,
+    path::Path,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use percent_encoding::percent_decode_str;
 use reqwest::{
@@ -14,7 +20,10 @@ use crate::{
     link::{Link, is_http},
 };
 
-use super::files::{self, Output, Published};
+use super::{
+    files::{self, Output, Published},
+    throttle::Throttle,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
@@ -28,14 +37,88 @@ pub enum Signal {
 pub struct Progress {
     pub downloaded: u64,
     pub total: Option<u64>,
-    pub can_pause: bool,
+    pub resumable: bool,
+}
+
+const SPEED_WINDOW: Duration = Duration::from_secs(2);
+
+/// Shared progress plus a rolling window of byte samples used to estimate the
+/// current transfer rate.
+pub struct Meter {
+    progress: Progress,
+    samples: VecDeque<(Instant, u64)>,
+}
+
+impl Meter {
+    pub(crate) fn new(progress: Progress) -> Self {
+        let mut samples = VecDeque::new();
+        samples.push_back((Instant::now(), progress.downloaded));
+        Self { progress, samples }
+    }
+
+    fn update(&mut self, progress: Progress) {
+        let now = Instant::now();
+        self.prune(now);
+        if self
+            .samples
+            .back()
+            .is_none_or(|(_, bytes)| *bytes != progress.downloaded)
+        {
+            self.samples.push_back((now, progress.downloaded));
+        }
+        self.progress = progress;
+    }
+
+    pub(crate) fn inspect(&mut self) -> (Progress, u64) {
+        let now = Instant::now();
+        self.prune(now);
+        let speed = match (self.samples.front(), self.samples.back()) {
+            (Some((start, from)), Some((end, to))) if end > start && to > from => {
+                (*to - *from) as f64 / end.duration_since(*start).as_secs_f64()
+            }
+            _ => 0.0,
+        };
+        (self.progress, speed as u64)
+    }
+
+    fn prune(&mut self, now: Instant) {
+        while self
+            .samples
+            .front()
+            .is_some_and(|(at, _)| now.duration_since(*at) > SPEED_WINDOW)
+        {
+            self.samples.pop_front();
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Validator {
+    ETag(HeaderValue),
+    LastModified(HeaderValue),
+}
+
+impl Validator {
+    fn value(&self) -> &HeaderValue {
+        match self {
+            Self::ETag(value) | Self::LastModified(value) => value,
+        }
+    }
+
+    fn matches(&self, response: &Response) -> bool {
+        let key = match self {
+            Self::ETag(_) => header::ETAG,
+            Self::LastModified(_) => header::LAST_MODIFIED,
+        };
+        response.headers().get(key) == Some(self.value())
+    }
 }
 
 pub struct Partial {
     output: Output,
     downloaded: u64,
     total: Option<u64>,
-    validator: Option<HeaderValue>,
+    validator: Option<Validator>,
     url: Url,
 }
 
@@ -44,7 +127,7 @@ impl Partial {
         Progress {
             downloaded: self.downloaded,
             total: self.total,
-            can_pause: self.validator.is_some()
+            resumable: self.validator.is_some()
                 && self.downloaded > 0
                 && self.total.is_some_and(|total| self.downloaded < total),
         }
@@ -68,6 +151,7 @@ impl Partial {
 pub enum Outcome {
     Ready(Partial),
     Paused(Partial),
+    Restart,
     Stopped,
     Error(Fault),
 }
@@ -132,18 +216,26 @@ impl HttpEngine {
         original_url: &str,
         root: &Path,
         mut partial: Option<Partial>,
-        progress: &Mutex<Progress>,
+        meter: &Mutex<Meter>,
+        throttle: &Throttle,
         mut signal: watch::Receiver<Signal>,
     ) -> Outcome {
         let result = self
-            .stream(original_url, root, &mut partial, progress, &mut signal)
+            .stream(
+                original_url,
+                root,
+                &mut partial,
+                meter,
+                throttle,
+                &mut signal,
+            )
             .await;
         match result {
             Ok(()) => Outcome::Ready(partial.expect("successful transfer has an output")),
             Err(Flow::Error(error)) => Outcome::Error(error),
             Err(Flow::Stop(Signal::Pause)) => match partial {
-                Some(part) if part.progress().can_pause => Outcome::Paused(part),
-                _ => Outcome::Error(Fault::RANGE_CHANGED),
+                Some(part) if part.progress().resumable => Outcome::Paused(part),
+                _ => Outcome::Restart,
             },
             Err(Flow::Stop(_)) => Outcome::Stopped,
         }
@@ -154,7 +246,8 @@ impl HttpEngine {
         original_url: &str,
         root: &Path,
         partial: &mut Option<Partial>,
-        progress: &Mutex<Progress>,
+        meter: &Mutex<Meter>,
+        throttle: &Throttle,
         signal: &mut watch::Receiver<Signal>,
     ) -> std::result::Result<(), Flow> {
         let link = Link::parse(original_url)?;
@@ -169,7 +262,11 @@ impl HttpEngine {
                 .header(header::RANGE, format!("bytes={}-", part.downloaded))
                 .header(
                     header::IF_RANGE,
-                    part.validator.clone().ok_or(Fault::RANGE_CHANGED)?,
+                    part.validator
+                        .as_ref()
+                        .ok_or(Fault::RANGE_CHANGED)?
+                        .value()
+                        .clone(),
                 )
                 .header(header::ACCEPT_ENCODING, "identity");
             let response = request_or_stop(request.send(), signal).await?;
@@ -220,7 +317,7 @@ impl HttpEngine {
                 .map(|name| percent_decode_str(name).decode_utf8_lossy().into_owned())
                 .unwrap_or_else(|| "download".to_owned());
             let suggested = disposition_filename(disposition).unwrap_or(path_name);
-            let validator = strong_validator(response.headers());
+            let validator = resume_validator(response.headers());
             let mut prefix = Vec::with_capacity(1024);
             let mut remaining = None;
             while prefix.len() < 1024 {
@@ -262,10 +359,11 @@ impl HttpEngine {
         };
 
         let part = partial.as_mut().expect("checked partial");
-        update(progress, part.progress());
+        update(meter, part.progress());
         while let Some(chunk) = request_or_stop(response.chunk(), signal).await? {
             part.write(&chunk)?;
-            update(progress, part.progress());
+            update(meter, part.progress());
+            take_or_stop(throttle.take(chunk.len()), signal).await?;
         }
         if part.total.is_some_and(|total| part.downloaded != total) {
             return Err(Fault::INCOMPLETE.into());
@@ -289,8 +387,24 @@ async fn request_or_stop<T>(
     }
 }
 
-fn update(progress: &Mutex<Progress>, value: Progress) {
-    *progress.lock().unwrap_or_else(|error| error.into_inner()) = value;
+async fn take_or_stop(
+    future: impl Future<Output = ()>,
+    signal: &mut watch::Receiver<Signal>,
+) -> std::result::Result<(), Flow> {
+    tokio::select! {
+        biased;
+        changed = signal.wait_for(|value| *value != Signal::Run) => {
+            Err(Flow::Stop(changed.map_or(Signal::Interrupt, |value| *value)))
+        }
+        _ = future => Ok(()),
+    }
+}
+
+fn update(meter: &Mutex<Meter>, value: Progress) {
+    meter
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .update(value);
 }
 
 fn text(headers: &HeaderMap, key: header::HeaderName) -> &str {
@@ -308,16 +422,23 @@ fn encoded(response: &Response) -> bool {
         .any(|value| !value.as_bytes().eq_ignore_ascii_case(b"identity"))
 }
 
-fn strong_validator(headers: &HeaderMap) -> Option<HeaderValue> {
-    text(headers, header::ACCEPT_RANGES)
+fn resume_validator(headers: &HeaderMap) -> Option<Validator> {
+    let ranges = text(headers, header::ACCEPT_RANGES)
         .split(',')
-        .any(|value| value.trim().eq_ignore_ascii_case("bytes"))
-        .then(|| headers.get(header::ETAG).cloned())
-        .flatten()
-        .filter(|value| {
-            let bytes = value.as_bytes();
-            bytes.len() >= 2 && bytes.starts_with(b"\"") && bytes.ends_with(b"\"")
-        })
+        .any(|value| value.trim().eq_ignore_ascii_case("bytes"));
+    if !ranges {
+        return None;
+    }
+    if let Some(etag) = headers.get(header::ETAG).filter(|value| {
+        let bytes = value.as_bytes();
+        bytes.len() >= 2 && bytes.starts_with(b"\"") && bytes.ends_with(b"\"")
+    }) {
+        return Some(Validator::ETag(etag.clone()));
+    }
+    headers
+        .get(header::LAST_MODIFIED)
+        .cloned()
+        .map(Validator::LastModified)
 }
 
 fn validate_range(response: &Response, part: &Partial) -> Result<()> {
@@ -325,7 +446,10 @@ fn validate_range(response: &Response, part: &Partial) -> Result<()> {
     let expected = format!("bytes {}-{}/{total}", part.downloaded, total - 1);
     if response.status() != StatusCode::PARTIAL_CONTENT
         || text(response.headers(), header::CONTENT_RANGE) != expected
-        || response.headers().get(header::ETAG) != part.validator.as_ref()
+        || !part
+            .validator
+            .as_ref()
+            .is_some_and(|validator| validator.matches(response))
         || response
             .content_length()
             .is_some_and(|size| size != total - part.downloaded)
