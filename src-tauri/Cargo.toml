@@ -1,0 +1,13 @@
+[package]
+name = "stow"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+description = "A local-first, batch-first download manager"
+
+[build-dependencies]
+tauri-build = { version = "2.7.6", features = [] }
+
+[dependencies]
+tauri = { version = "2.12.7", default-features = false, features = ["wry", "compression", "common-controls-v6"] }

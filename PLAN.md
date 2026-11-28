@@ -94,6 +94,7 @@ Execute incrementally in order. Each milestone should be a working, independentl
 - Inspect existing repo and permissions, determine integration branch; scaffold only if needed. Configure Tauri desktop shell, compatible stable dependencies, lockfiles, lint/typecheck/test/build scripts, Rust formatting/checks, CI as appropriate. Ensure secrets/build artifacts ignored. Document development prerequisites, Windows target, run commands.
 - Minimal shell/theme and navigation may be staged here; unavailable sections are not represented as working features.
 - Gate: app launches in available desktop environment, frontend and Rust checks pass or exact blockers recorded. Example: `chore(app): Initialize desktop application`.
+- Progress: Tauri 2 shell, React/Vite build, lockfiles, and Windows CI are configured. Frontend lint, typecheck, and production build passed. This machine lacks the MSVC C++ workload and Windows 10/11 SDK; native verification is still pending.
 
 ### M1 — Persistent library [ ]
 - SQLite migrations, batch/item/settings repositories and commands, counter, URL validation, duplicate handling, unit/integration tests with temporary database.
