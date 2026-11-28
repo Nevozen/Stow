@@ -1,6 +1,7 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use rusqlite::{Connection, Row, params};
@@ -12,7 +13,7 @@ use crate::{
 };
 
 use super::{
-    engine::{Partial, Progress},
+    engine::{Partial, Progress, Session},
     files::Published,
 };
 
@@ -78,6 +79,7 @@ pub struct Job {
     pub created_at: String,
     pub finished_at: Option<String>,
     pub can_pause: bool,
+    pub can_resume: bool,
     pub resumable: bool,
     pub speed_bytes: Option<u64>,
     pub missing: bool,
@@ -102,6 +104,8 @@ pub struct Work {
     pub url: String,
     pub directory: PathBuf,
     pub partial: Option<Partial>,
+    /// Browser-takeover request headers; kept in memory only, never persisted.
+    pub session: Option<Arc<Session>>,
 }
 
 #[derive(Serialize)]
@@ -235,7 +239,13 @@ impl Library {
                     VALUES (?1, ?2, ?3, ?4, 'queued', ?5)",
                     params![id, item_id, label, host, directory],
                 )?;
-                work.push(Work { id, url, directory: root.to_owned(), partial: None });
+                work.push(Work {
+                    id,
+                    url,
+                    directory: root.to_owned(),
+                    partial: None,
+                    session: None,
+                });
             }
             Ok(work)
         })
@@ -286,6 +296,28 @@ impl Library {
                 "INSERT INTO download_jobs (id, item_id, label, host, state, directory, source, downloaded_bytes, total_bytes)
                  SELECT ?1, id, display_label, ?3, 'downloading', '', 'browser', ?4, ?5 FROM items WHERE id = ?2",
                 params![id, item_id, host, progress.downloaded as i64, progress.total.map(|value| value as i64)],
+            )?;
+            if added == 1 { Ok(()) } else { Err(Fault::NOT_FOUND) }
+        })
+    }
+
+    /// Insert a browser-takeover job straight into `downloading` as an
+    /// ordinary http-source job, bypassing the queue.
+    pub fn begin_takeover_job(
+        &self,
+        id: &str,
+        item_id: &str,
+        host: &str,
+        directory: &Path,
+        progress: Progress,
+    ) -> Result<()> {
+        let directory = directory.to_str().ok_or(Fault::STORAGE)?;
+        self.write(|tx| {
+            Self::assert_no_active_job(tx, item_id, false)?;
+            let added = tx.execute(
+                "INSERT INTO download_jobs (id, item_id, label, host, state, directory, source, downloaded_bytes, total_bytes)
+                 SELECT ?1, id, display_label, ?3, 'downloading', ?4, 'http', ?5, ?6 FROM items WHERE id = ?2",
+                params![id, item_id, host, directory, progress.downloaded as i64, progress.total.map(|value| value as i64)],
             )?;
             if added == 1 { Ok(()) } else { Err(Fault::NOT_FOUND) }
         })
@@ -349,6 +381,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         finished_at: row.get(11)?,
         source: row.get(12)?,
         can_pause: false,
+        can_resume: false,
         resumable: false,
         speed_bytes: None,
         missing: false,

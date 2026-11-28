@@ -72,23 +72,56 @@ pub fn start_batch(
 }
 
 #[tauri::command]
-pub fn pause_job(state: State<'_, TransferState>, id: String) -> Result<()> {
+pub fn pause_job(
+    state: State<'_, TransferState>,
+    browser: State<'_, BrowserState>,
+    id: String,
+) -> Result<()> {
+    if let Ok(browser) = &browser.0
+        && browser.pause(&id)?
+    {
+        return Ok(());
+    }
     state.get()?.pause(&id)
 }
 
 #[tauri::command]
-pub fn resume_job(state: State<'_, TransferState>, id: String) -> Result<()> {
+pub fn resume_job(
+    state: State<'_, TransferState>,
+    browser: State<'_, BrowserState>,
+    id: String,
+) -> Result<()> {
+    if let Ok(browser) = &browser.0
+        && browser.resume(&id)?
+    {
+        return Ok(());
+    }
     state.get()?.resume(&id)
 }
 
 #[tauri::command]
-pub fn pause_all(state: State<'_, TransferState>) -> Result<u32> {
-    state.get()?.pause_all()
+pub fn pause_all(state: State<'_, TransferState>, browser: State<'_, BrowserState>) -> Result<u32> {
+    let mut paused = state.get()?.pause_all()?;
+    if let Ok(browser) = &browser.0
+        && browser.pause_tracked()?
+    {
+        paused += 1;
+    }
+    Ok(paused)
 }
 
 #[tauri::command]
-pub fn resume_all(state: State<'_, TransferState>) -> Result<u32> {
-    state.get()?.resume_all()
+pub fn resume_all(
+    state: State<'_, TransferState>,
+    browser: State<'_, BrowserState>,
+) -> Result<u32> {
+    let mut resumed = state.get()?.resume_all()?;
+    if let Ok(browser) = &browser.0
+        && browser.resume_tracked()?
+    {
+        resumed += 1;
+    }
+    Ok(resumed)
 }
 
 #[tauri::command]

@@ -1,4 +1,5 @@
 const HOST = 'com.nevozen.stow'
+const CONTROLS = 2
 const int = (value) => Number.isSafeInteger(value) && value >= 0
 const delay = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms))
 
@@ -61,6 +62,17 @@ export async function connectionStatus(api) {
   return 'unavailable'
 }
 
+async function cookiesFor(api, url) {
+  try {
+    const all = await api.cookies.getAll({ url })
+    return all.map((entry) => `${entry.name}=${entry.value}`).join('; ')
+  } catch {
+    // No cookies permission or an unavailable store still allows the takeover;
+    // the host falls back to tracking the browser download if it needs them.
+    return ''
+  }
+}
+
 export async function follow(api, id, wait = delay) {
   const { downloads } = api
   const item = async () => (await downloads.search({ id }))[0]
@@ -89,6 +101,7 @@ export async function follow(api, id, wait = delay) {
     if (!current || current.state === 'interrupted' || (current.state === 'in_progress' && !current.paused)) return
     let action = await connection.ask({
       type: 'offer',
+      controls: CONTROLS,
       origin: fileOrigin,
       filename: current.filename?.split(/[\\/]/).pop() || '',
       finished: current.state === 'complete',
@@ -99,8 +112,32 @@ export async function follow(api, id, wait = delay) {
       action = await connection.ask({ type: 'poll' })
     }
 
+    if (action === 'send') {
+      const url = current.finalUrl || current.url
+      action = await connection.ask({
+        type: 'transfer',
+        url,
+        referrer: origin(current.referrer) ?? null,
+        userAgent: navigator.userAgent,
+        cookie: await cookiesFor(api, url),
+      })
+      while (action === 'wait') {
+        await wait(400)
+        action = await connection.ask({ type: 'poll' })
+      }
+    }
+
+    if (action === 'release') {
+      // Stow adopted the download: erase the browser's held copy for good.
+      pausedForStow = false
+      await downloads.cancel(id).catch(() => {})
+      await downloads.erase({ id }).catch(() => {})
+      return
+    }
+
     let cancelSent = false
-    while (action === 'run' || action === 'cancel') {
+    let pausedByStow = false
+    while (action === 'run' || action === 'cancel' || action === 'pause') {
       if (action === 'cancel' && !cancelSent) {
         pausedForStow = false
         cancelSent = true
@@ -108,6 +145,17 @@ export async function follow(api, id, wait = delay) {
       } else if (action === 'run' && pausedForStow) {
         pausedForStow = false
         await downloads.resume(id).catch(() => {})
+      } else if (action === 'pause') {
+        const held = await item()
+        if (held?.state === 'in_progress' && !held.paused) {
+          await downloads.pause(id).then(() => { pausedByStow = true }).catch(() => {})
+        }
+      } else if (action === 'run' && pausedByStow) {
+        const held = await item()
+        if (held?.paused) {
+          pausedByStow = false
+          await downloads.resume(id).catch(() => {})
+        }
       }
       const latest = await item()
       const outcome = latest?.state ?? 'interrupted'

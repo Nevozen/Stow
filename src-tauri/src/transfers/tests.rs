@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use super::*;
+use super::{testkit::*, *};
 use crate::library::Library;
 
 #[test]
@@ -106,73 +106,6 @@ fn startup_interrupts_pending_attempts_without_dispatching_them() {
         server.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-}
-
-struct Request {
-    line: String,
-    headers: Vec<(String, String)>,
-}
-
-impl Request {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
-    }
-}
-
-fn read_request(connection: &std::net::TcpStream) -> Request {
-    let mut reader = BufReader::new(connection);
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    let mut request = Request {
-        line: line.trim_end().to_owned(),
-        headers: Vec::new(),
-    };
-    loop {
-        line.clear();
-        assert!(reader.read_line(&mut line).unwrap() > 0);
-        let trimmed = line.trim_end();
-        if trimmed.is_empty() {
-            return request;
-        }
-        let (name, value) = trimmed.split_once(':').unwrap();
-        request
-            .headers
-            .push((name.trim().to_owned(), value.trim().to_owned()));
-    }
-}
-
-fn wait_job(transfers: &Arc<Transfers>, probe: impl Fn(&Job) -> bool) -> Job {
-    tauri::async_runtime::block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if let Some(job) = transfers.jobs().unwrap().into_iter().find(|job| probe(job)) {
-                    return job;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("timed out waiting for the transfer state")
-    })
-}
-
-fn payload(bytes: usize) -> Vec<u8> {
-    (0..bytes).map(|index| (index % 251) as u8).collect()
-}
-
-fn dribble(connection: &mut std::net::TcpStream, body: &[u8], first: usize) {
-    if connection.write_all(&body[..first]).is_err() {
-        return;
-    }
-    for chunk in body[first..].chunks(4 * 1024) {
-        std::thread::sleep(Duration::from_millis(80));
-        if connection.write_all(chunk).is_err() {
-            return;
-        }
-    }
 }
 
 #[test]

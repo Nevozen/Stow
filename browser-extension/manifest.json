@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Stow Browser Handoff",
-  "version": "0.1.2",
-  "description": "Track a site-confirmed browser download in an open Stow batch.",
+  "version": "0.2.0",
+  "description": "Track a site-confirmed browser download in an open Stow batch, or hand its final URL and cookies to Stow's own engine.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo3NIWQY9+i/3At4vm8KCMeFs91pl3d2Bnd35s1oXrV038+J2x+Wgoc3pUSR7w+AHCgLOqEv8i3M6xhSXcmOrjfV4F5vjL21dwfbyO+BU+9aYInVAdt2wovCq6+S6nla3CefBlmWdHyvAk1ruuSelYLzqW7/7eNvqv3bsJ9/wFEQ58J7yj4B98LjQxSfySB23KkuIJpE/RCpKxhuijkYpCG6KcC6HoOziTpcRqLmTqLcVnbRMemFnXogsRFxRbjtYZQPH4Xxr8vpq54RrK4sO2PsTMvREV+NUAKxN3MjsfxaC7jSeaW/0jFgC0N6/UV60DFJcTrLUHIlslPXJKvlSWQIDAQAB",
-  "permissions": ["downloads", "nativeMessaging"],
+  "permissions": ["cookies", "downloads", "nativeMessaging"],
+  "host_permissions": ["<all_urls>"],
   "incognito": "not_allowed",
   "action": { "default_title": "Stow connection", "default_popup": "popup.html" },
   "background": { "service_worker": "worker.js", "type": "module" }

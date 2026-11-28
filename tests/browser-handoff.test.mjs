@@ -40,6 +40,13 @@ function mock(answer, initial = {}) {
       async pause() { item.paused = true; trace.push('pause') },
       async resume() { item.paused = false; trace.push('resume') },
       async cancel() { item.state = 'interrupted'; trace.push('cancel') },
+      async erase() { trace.push('erase') },
+    },
+    cookies: {
+      async getAll({ url }) {
+        assert.equal(url, item.finalUrl || item.url)
+        return [{ name: 'session', value: 'abc' }, { name: 'token', value: 'xyz' }]
+      },
     },
   }
   return { api, trace }
@@ -121,4 +128,111 @@ test('cancel goes to the browser without resuming a held download', async () => 
   assert.ok(trace.includes('cancel'))
   assert.ok(!trace.includes('resume'))
   assert.equal(trace.find(({ type }) => type === 'update').outcome, 'interrupted')
+})
+
+test('a v2 companion sends the confirmed URL with cookies and erases the browser copy on release', async () => {
+  let polls = 0
+  const { api, trace } = mock((message, item) => {
+    switch (message.type) {
+      case 'probe': return 'match'
+      case 'claim': return 'hold'
+      case 'offer':
+        assert.equal(message.controls, 2)
+        assert.equal(item.paused, true)
+        return 'wait'
+      case 'poll': return ++polls === 1 ? 'send' : 'release'
+      case 'transfer':
+        assert.equal(message.url, item.url)
+        assert.equal(message.referrer, 'https://drive.google.com')
+        assert.equal(message.userAgent, navigator.userAgent)
+        assert.equal(message.cookie, 'session=abc; token=xyz')
+        return 'wait'
+      default: return 'leave'
+    }
+  })
+  await follow(api, task.id, async () => {})
+  const transfer = trace.find(({ type }) => type === 'transfer')
+  assert.equal(transfer.referrer, 'https://drive.google.com')
+  const steps = trace.map((event) => event.type ?? event)
+  assert.ok(steps.indexOf('transfer') < steps.indexOf('cancel'))
+  assert.ok(steps.indexOf('cancel') < steps.indexOf('erase'))
+  assert.ok(!steps.includes('resume') && !steps.some(({ type }) => type === 'update'))
+})
+
+test('a rejected v2 takeover falls back to tracking with pause and resume control', async () => {
+  let polls = 0
+  let updates = 0
+  const { api, trace } = mock((message, item) => {
+    switch (message.type) {
+      case 'probe': return 'match'
+      case 'claim': return 'hold'
+      case 'offer': return 'wait'
+      case 'poll': return ++polls === 1 ? 'send' : 'run'
+      case 'transfer': return 'wait'
+      case 'update': {
+        updates += 1
+        if (updates === 1) return 'pause'
+        if (updates === 2) return 'run'
+        item.state = 'complete'
+        item.bytesReceived = item.fileSize = item.totalBytes
+        return 'done'
+      }
+      default: return 'leave'
+    }
+  })
+  await follow(api, task.id, async () => {})
+  const steps = trace.map((event) => event.type ?? event)
+  assert.ok(steps.indexOf('transfer') < steps.indexOf('resume'))
+  assert.deepEqual(steps.filter((step) => step === 'pause' || step === 'resume'),
+    ['pause', 'resume', 'pause', 'resume'])
+})
+
+test('a v2 run never resumes a download the user paused in the browser', async () => {
+  let polls = 0
+  let updates = 0
+  const { api, trace } = mock((message, item) => {
+    switch (message.type) {
+      case 'probe': return 'match'
+      case 'claim': return 'hold'
+      case 'offer': return 'wait'
+      case 'poll': return ++polls === 1 ? 'send' : 'run'
+      case 'transfer': return 'wait'
+      case 'update': {
+        updates += 1
+        if (updates === 1) {
+          item.paused = true
+          return 'pause'
+        }
+        if (updates === 2) return 'run'
+        item.state = 'interrupted'
+        return 'done'
+      }
+      default: return 'leave'
+    }
+  })
+  await follow(api, task.id, async () => {})
+  assert.equal(trace.filter((step) => step === 'resume').length, 1)
+  assert.equal(trace.filter((step) => step === 'pause').length, 1)
+  assert.ok(trace.find(({ type }) => type === 'transfer'))
+})
+
+test('the transfer still goes out without a cookies API or when cookies fail', async () => {
+  for (const broken of ['missing', 'throws']) {
+    let polls = 0
+    const { api, trace } = mock(({ type }) => {
+      switch (type) {
+        case 'probe': return 'match'
+        case 'claim': return 'hold'
+        case 'offer': return 'wait'
+        case 'poll': return ++polls === 1 ? 'send' : 'release'
+        case 'transfer': return 'wait'
+        default: return 'leave'
+      }
+    })
+    if (broken === 'missing') delete api.cookies
+    else api.cookies = { getAll: async () => { throw new Error('denied') } }
+    await follow(api, task.id, async () => {})
+    assert.equal(trace.find(({ type }) => type === 'transfer').cookie, '')
+    assert.ok(trace.includes('erase'))
+  }
 })

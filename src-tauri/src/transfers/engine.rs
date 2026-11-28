@@ -92,6 +92,34 @@ impl Meter {
     }
 }
 
+/// In-memory request headers handed over by the browser companion for a
+/// user-confirmed takeover. Never persisted or logged.
+pub struct Session {
+    pub(crate) cookie: Option<HeaderValue>,
+    pub(crate) user_agent: Option<HeaderValue>,
+    pub(crate) referer: Option<HeaderValue>,
+}
+
+fn apply_session(
+    request: reqwest::RequestBuilder,
+    session: Option<&Session>,
+) -> reqwest::RequestBuilder {
+    let Some(session) = session else {
+        return request;
+    };
+    let mut request = request;
+    if let Some(cookie) = &session.cookie {
+        request = request.header(header::COOKIE, cookie.clone());
+    }
+    if let Some(agent) = &session.user_agent {
+        request = request.header(header::USER_AGENT, agent.clone());
+    }
+    if let Some(referer) = &session.referer {
+        request = request.header(header::REFERER, referer.clone());
+    }
+    request
+}
+
 #[derive(Clone)]
 enum Validator {
     ETag(HeaderValue),
@@ -156,7 +184,12 @@ pub enum Outcome {
     Error(Fault),
 }
 
-enum Flow {
+pub struct Opened {
+    pub(crate) response: Response,
+    pub(crate) partial: Partial,
+}
+
+pub(crate) enum Flow {
     Error(Fault),
     Stop(Signal),
 }
@@ -170,6 +203,7 @@ impl From<Fault> for Flow {
 #[derive(Clone)]
 pub struct HttpEngine {
     client: Client,
+    capture_client: Client,
     range_client: Client,
 }
 
@@ -182,12 +216,12 @@ impl HttpEngine {
                 .connect_timeout(Duration::from_secs(12))
                 .read_timeout(Duration::from_secs(30))
         };
-        let client = builder()
-            .redirect(redirect::Policy::custom(|attempt| {
+        let follow = |share_pages: bool| {
+            redirect::Policy::custom(move |attempt| {
                 let url = attempt.url();
                 if attempt.previous().len() >= 8
                     || !is_http(url)
-                    || is_share_page(url)
+                    || (share_pages && is_share_page(url))
                     || (url.scheme() == "http"
                         && attempt
                             .previous()
@@ -198,7 +232,16 @@ impl HttpEngine {
                 } else {
                     attempt.follow()
                 }
-            }))
+            })
+        };
+        let client = builder()
+            .redirect(follow(true))
+            .build()
+            .map_err(|_| Fault::ENGINE)?;
+        // Browser takeovers target the browser's confirmed final URL, which can
+        // legitimately live on a file host that the share-page rule covers.
+        let capture_client = builder()
+            .redirect(follow(false))
             .build()
             .map_err(|_| Fault::ENGINE)?;
         let range_client = builder()
@@ -207,15 +250,18 @@ impl HttpEngine {
             .map_err(|_| Fault::ENGINE)?;
         Ok(Self {
             client,
+            capture_client,
             range_client,
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn receive(
         &self,
         original_url: &str,
         root: &Path,
         mut partial: Option<Partial>,
+        session: Option<&Session>,
         meter: &Mutex<Meter>,
         throttle: &Throttle,
         mut signal: watch::Receiver<Signal>,
@@ -225,6 +271,7 @@ impl HttpEngine {
                 original_url,
                 root,
                 &mut partial,
+                session,
                 meter,
                 throttle,
                 &mut signal,
@@ -241,135 +288,208 @@ impl HttpEngine {
         }
     }
 
+    /// Open a browser-takeover request. Content checks still apply; the
+    /// share-page host rule does not (the browser confirmed this download).
+    pub(crate) async fn capture(
+        &self,
+        url: Url,
+        root: &Path,
+        session: &Session,
+        signal: &mut watch::Receiver<Signal>,
+    ) -> std::result::Result<Opened, Flow> {
+        self.open(&self.capture_client, url, root, Some(session), signal)
+            .await
+    }
+
+    /// Continue streaming an already open takeover response.
+    pub async fn follow(
+        &self,
+        opened: Opened,
+        meter: &Mutex<Meter>,
+        throttle: &Throttle,
+        mut signal: watch::Receiver<Signal>,
+    ) -> Outcome {
+        let Opened {
+            mut response,
+            mut partial,
+        } = opened;
+        let result = drain(&mut response, &mut partial, meter, throttle, &mut signal).await;
+        match result {
+            Ok(()) => Outcome::Ready(partial),
+            Err(Flow::Error(error)) => Outcome::Error(error),
+            Err(Flow::Stop(Signal::Pause)) => match partial.progress().resumable {
+                true => Outcome::Paused(partial),
+                false => Outcome::Restart,
+            },
+            Err(Flow::Stop(_)) => Outcome::Stopped,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn stream(
         &self,
         original_url: &str,
         root: &Path,
         partial: &mut Option<Partial>,
+        session: Option<&Session>,
         meter: &Mutex<Meter>,
         throttle: &Throttle,
         signal: &mut watch::Receiver<Signal>,
     ) -> std::result::Result<(), Flow> {
         let link = Link::parse(original_url)?;
-        if is_share_page(&link.parsed) {
+        if session.is_none() && is_share_page(&link.parsed) {
             return Err(Fault::BROWSER.into());
         }
         files::verify_directory(root)?;
-        let mut response = if let Some(part) = partial.as_ref() {
-            let request = self
-                .range_client
-                .get(part.url.clone())
-                .header(header::RANGE, format!("bytes={}-", part.downloaded))
-                .header(
-                    header::IF_RANGE,
-                    part.validator
-                        .as_ref()
-                        .ok_or(Fault::RANGE_CHANGED)?
-                        .value()
-                        .clone(),
-                )
-                .header(header::ACCEPT_ENCODING, "identity");
+        let mut opened = if let Some(part) = partial.take() {
+            let request = apply_session(
+                self.range_client
+                    .get(part.url.clone())
+                    .header(header::RANGE, format!("bytes={}-", part.downloaded))
+                    .header(
+                        header::IF_RANGE,
+                        part.validator
+                            .as_ref()
+                            .ok_or(Fault::RANGE_CHANGED)?
+                            .value()
+                            .clone(),
+                    )
+                    .header(header::ACCEPT_ENCODING, "identity"),
+                session,
+            );
             let response = request_or_stop(request.send(), signal).await?;
-            validate_range(&response, part)?;
-            response
+            validate_range(&response, &part)?;
+            Opened {
+                response,
+                partial: part,
+            }
         } else {
-            let request = self
-                .client
-                .get(link.parsed)
-                .header(header::ACCEPT_ENCODING, "identity");
-            let mut response = request_or_stop(request.send(), signal).await?;
-            match response.status() {
-                StatusCode::OK => (),
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                    return Err(Fault::HTTP_PERMISSION.into());
-                }
-                StatusCode::NOT_FOUND | StatusCode::GONE => return Err(Fault::HTTP_MISSING.into()),
-                _ => return Err(Fault::HTTP_STATUS.into()),
+            self.open(&self.client, link.parsed, root, session, signal)
+                .await?
+        };
+        let result = drain(
+            &mut opened.response,
+            &mut opened.partial,
+            meter,
+            throttle,
+            signal,
+        )
+        .await;
+        *partial = Some(opened.partial);
+        result
+    }
+
+    /// Fresh GET with status, content, and sniffing checks; returns the open
+    /// response and the freshly written partial.
+    async fn open(
+        &self,
+        client: &Client,
+        url: Url,
+        root: &Path,
+        session: Option<&Session>,
+        signal: &mut watch::Receiver<Signal>,
+    ) -> std::result::Result<Opened, Flow> {
+        let request = apply_session(
+            client.get(url).header(header::ACCEPT_ENCODING, "identity"),
+            session,
+        );
+        let mut response = request_or_stop(request.send(), signal).await?;
+        match response.status() {
+            StatusCode::OK => (),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                return Err(Fault::HTTP_PERMISSION.into());
             }
-            let mime = text(response.headers(), header::CONTENT_TYPE)
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
-            if matches!(
-                mime.as_str(),
-                "text/html" | "application/xhtml+xml" | "application/html"
-            ) {
-                return Err(Fault::BROWSER.into());
+            StatusCode::NOT_FOUND | StatusCode::GONE => return Err(Fault::HTTP_MISSING.into()),
+            _ => return Err(Fault::HTTP_STATUS.into()),
+        }
+        let mime = text(response.headers(), header::CONTENT_TYPE)
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if matches!(
+            mime.as_str(),
+            "text/html" | "application/xhtml+xml" | "application/html"
+        ) {
+            return Err(Fault::BROWSER.into());
+        }
+        if encoded(&response) {
+            return Err(Fault::HTTP_ENCODING.into());
+        }
+        let total = response.content_length();
+        if total.is_some_and(|size| size > i64::MAX as u64) {
+            return Err(Fault::STORAGE.into());
+        }
+        let disposition = text(response.headers(), header::CONTENT_DISPOSITION);
+        let attachment = disposition
+            .split(';')
+            .next()
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"));
+        let path_name = response
+            .url()
+            .path_segments()
+            .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
+            .map(|name| percent_decode_str(name).decode_utf8_lossy().into_owned())
+            .unwrap_or_else(|| "download".to_owned());
+        let suggested = disposition_filename(disposition).unwrap_or(path_name);
+        let validator = resume_validator(response.headers());
+        let mut prefix = Vec::with_capacity(1024);
+        let mut remaining = None;
+        while prefix.len() < 1024 {
+            let Some(chunk) = request_or_stop(response.chunk(), signal).await? else {
+                break;
+            };
+            let sampled = (1024 - prefix.len()).min(chunk.len());
+            prefix.extend_from_slice(&chunk[..sampled]);
+            if sampled < chunk.len() {
+                remaining = Some(chunk.slice(sampled..));
             }
-            if encoded(&response) {
-                return Err(Fault::HTTP_ENCODING.into());
-            }
-            let total = response.content_length();
-            if total.is_some_and(|size| size > i64::MAX as u64) {
-                return Err(Fault::STORAGE.into());
-            }
-            let disposition = text(response.headers(), header::CONTENT_DISPOSITION);
-            let attachment = disposition
-                .split(';')
-                .next()
-                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"));
-            let path_name = response
-                .url()
-                .path_segments()
-                .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
-                .map(|name| percent_decode_str(name).decode_utf8_lossy().into_owned())
-                .unwrap_or_else(|| "download".to_owned());
-            let suggested = disposition_filename(disposition).unwrap_or(path_name);
-            let validator = resume_validator(response.headers());
-            let mut prefix = Vec::with_capacity(1024);
-            let mut remaining = None;
-            while prefix.len() < 1024 {
-                let Some(chunk) = request_or_stop(response.chunk(), signal).await? else {
-                    break;
-                };
-                let sampled = (1024 - prefix.len()).min(chunk.len());
-                prefix.extend_from_slice(&chunk[..sampled]);
-                if sampled < chunk.len() {
-                    remaining = Some(chunk.slice(sampled..));
-                }
-            }
-            let has_name = suggested
-                .rsplit_once('.')
-                .is_some_and(|(_, extension)| !extension.is_empty());
-            let unidentified_text = (mime.is_empty()
-                || mime == "application/octet-stream"
-                || mime == "application/json")
+        }
+        let has_name = suggested
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| !extension.is_empty());
+        let unidentified_text =
+            (mime.is_empty() || mime == "application/octet-stream" || mime == "application/json")
                 && !has_name
                 && !attachment
                 && std::str::from_utf8(&prefix).is_ok()
                 && prefix.iter().all(|&b| b >= b' ' || b.is_ascii_whitespace());
-            if looks_like_html(&prefix) || unidentified_text {
-                return Err(Fault::BROWSER.into());
-            }
-            let mut part = Partial {
-                output: Output::create(root, &suggested)?,
-                downloaded: 0,
-                total,
-                validator,
-                url: response.url().clone(),
-            };
-            part.write(&prefix)?;
-            if let Some(bytes) = remaining {
-                part.write(&bytes)?;
-            }
-            *partial = Some(part);
-            response
+        if looks_like_html(&prefix) || unidentified_text {
+            return Err(Fault::BROWSER.into());
+        }
+        let mut partial = Partial {
+            output: Output::create(root, &suggested)?,
+            downloaded: 0,
+            total,
+            validator,
+            url: response.url().clone(),
         };
-
-        let part = partial.as_mut().expect("checked partial");
-        update(meter, part.progress());
-        while let Some(chunk) = request_or_stop(response.chunk(), signal).await? {
-            part.write(&chunk)?;
-            update(meter, part.progress());
-            take_or_stop(throttle.take(chunk.len()), signal).await?;
+        partial.write(&prefix)?;
+        if let Some(bytes) = remaining {
+            partial.write(&bytes)?;
         }
-        if part.total.is_some_and(|total| part.downloaded != total) {
-            return Err(Fault::INCOMPLETE.into());
-        }
-        Ok(())
+        Ok(Opened { response, partial })
     }
+}
+
+async fn drain(
+    response: &mut Response,
+    part: &mut Partial,
+    meter: &Mutex<Meter>,
+    throttle: &Throttle,
+    signal: &mut watch::Receiver<Signal>,
+) -> std::result::Result<(), Flow> {
+    update(meter, part.progress());
+    while let Some(chunk) = request_or_stop(response.chunk(), signal).await? {
+        part.write(&chunk)?;
+        update(meter, part.progress());
+        take_or_stop(throttle.take(chunk.len()), signal).await?;
+    }
+    if part.total.is_some_and(|total| part.downloaded != total) {
+        return Err(Fault::INCOMPLETE.into());
+    }
+    Ok(())
 }
 
 async fn request_or_stop<T>(

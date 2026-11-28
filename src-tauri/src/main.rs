@@ -49,7 +49,7 @@ fn main() {
                 .and_then(|library| {
                     browser::transport::start(
                         app.handle(),
-                        browser::Browser::new(Arc::clone(library)),
+                        browser::Browser::new(Arc::clone(library), transfers.clone()),
                     )
                 });
             #[cfg(not(windows))]

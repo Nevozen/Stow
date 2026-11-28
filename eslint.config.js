@@ -10,13 +10,13 @@ export default defineConfig([
   {
     files: ['browser-extension/**/*.js'],
     languageOptions: {
-      globals: { chrome: 'readonly', document: 'readonly', URL: 'readonly' },
+      globals: { chrome: 'readonly', document: 'readonly', navigator: 'readonly', URL: 'readonly' },
     },
   },
   {
     files: ['tests/**/*.mjs'],
     languageOptions: {
-      globals: { AbortSignal: 'readonly', WebSocket: 'readonly' },
+      globals: { AbortSignal: 'readonly', WebSocket: 'readonly', navigator: 'readonly' },
     },
   },
   {

@@ -2,6 +2,8 @@ mod engine;
 pub mod files;
 mod history;
 #[cfg(test)]
+pub(crate) mod testkit;
+#[cfg(test)]
 mod tests;
 mod throttle;
 
@@ -18,9 +20,11 @@ use crate::{
     library::{Library, Settings},
 };
 
-pub(crate) use engine::Progress;
-use engine::{HttpEngine, Meter, Outcome, Signal};
+use engine::{Flow, HttpEngine, Meter, Outcome, Signal};
+pub(crate) use engine::{Opened, Progress, Session};
 pub(crate) use history::End;
+#[cfg(test)]
+pub use history::Source;
 use history::Work;
 pub use history::{Enqueued, Intent, Job, JobState, Preview};
 use throttle::Throttle;
@@ -46,6 +50,14 @@ struct Queue {
     paused: HashMap<String, Work>,
     closing: bool,
     failure: Option<Fault>,
+}
+
+/// An opened browser takeover ready to adopt: the validated request URL, its
+/// download directory, and the live response plus partial output.
+pub(crate) struct Takeover {
+    directory: PathBuf,
+    url: String,
+    opened: Opened,
 }
 
 pub struct Transfers {
@@ -79,6 +91,17 @@ impl Transfers {
         self.default_directory.as_deref()
     }
 
+    fn download_root(&self) -> Result<PathBuf> {
+        let settings = self.library.settings()?;
+        if let Some(directory) = settings.download_directory {
+            let directory = PathBuf::from(directory);
+            files::verify_directory(&directory)?;
+            Ok(directory)
+        } else {
+            files::directory(self.default_directory().ok_or(Fault::STORAGE)?)
+        }
+    }
+
     pub fn preview(&self, batch: &str, selected: Option<Vec<String>>) -> Result<Preview> {
         self.library.preview(batch, selected)
     }
@@ -95,13 +118,7 @@ impl Transfers {
             return Err(Fault::JOB_STATE);
         }
         let settings = self.library.settings()?;
-        let root = if let Some(directory) = settings.download_directory {
-            let directory = PathBuf::from(directory);
-            files::verify_directory(&directory)?;
-            directory
-        } else {
-            files::directory(self.default_directory().ok_or(Fault::STORAGE)?)?
-        };
+        let root = self.download_root()?;
         let work = self.library.enqueue(batch, ids, intent, &root)?;
         let started = work.len();
         let job_id = (started == 1).then(|| work[0].id.clone());
@@ -112,6 +129,79 @@ impl Transfers {
             skipped: ids.len() - started,
             job_id,
         })
+    }
+
+    /// Validate a browser takeover URL by opening it with the companion's
+    /// session headers. Content checks still run, so a web page or error
+    /// response makes the caller fall back to tracking the browser download.
+    pub(crate) async fn open_takeover(
+        &self,
+        url: &url::Url,
+        session: &Session,
+    ) -> Result<Takeover> {
+        let engine = self.engine.as_ref().map_err(|error| *error)?;
+        let root = self.download_root()?;
+        let (_sender, mut signal) = watch::channel(Signal::Run);
+        let opened = match engine
+            .capture(url.clone(), &root, session, &mut signal)
+            .await
+        {
+            Ok(opened) => opened,
+            Err(Flow::Error(fault)) => return Err(fault),
+            Err(Flow::Stop(_)) => return Err(Fault::ENGINE),
+        };
+        Ok(Takeover {
+            directory: root,
+            url: url.to_string(),
+            opened,
+        })
+    }
+
+    /// Adopt an opened browser takeover as a real download that starts
+    /// immediately, bypassing the concurrency limit: the user already
+    /// confirmed this exact file while the browser holds its copy.
+    pub fn adopt(
+        self: &Arc<Self>,
+        id: &str,
+        item_id: &str,
+        host: &str,
+        session: Arc<Session>,
+        takeover: Takeover,
+    ) -> Result<()> {
+        let mut queue = self.lock()?;
+        if queue.closing {
+            return Err(Fault::JOB_STATE);
+        }
+        let engine = self.engine.as_ref().map_err(|error| *error)?.clone();
+        let initial = takeover.opened.partial.progress();
+        self.library
+            .begin_takeover_job(id, item_id, host, &takeover.directory, initial)?;
+        let (signal, listen) = watch::channel(Signal::Run);
+        let meter = Arc::new(Mutex::new(Meter::new(initial)));
+        queue.running.insert(
+            id.to_owned(),
+            Running {
+                signal,
+                meter: Arc::clone(&meter),
+            },
+        );
+        let throttle = Arc::clone(&self.throttle);
+        let transfers = Arc::clone(self);
+        let job = id.to_owned();
+        let work = Work {
+            id: job,
+            url: takeover.url,
+            directory: takeover.directory,
+            partial: None,
+            session: Some(session),
+        };
+        tauri::async_runtime::spawn(async move {
+            let outcome = engine
+                .follow(takeover.opened, &meter, &throttle, listen)
+                .await;
+            transfers.finish(work, outcome);
+        });
+        Ok(())
     }
 
     pub fn jobs(&self) -> Result<Vec<Job>> {
@@ -133,6 +223,7 @@ impl Transfers {
                     job.can_pause = true;
                 } else if let Some(work) = queue.paused.get(&job.id) {
                     job.resumable = work.partial.is_some();
+                    job.can_resume = true;
                 }
             }
             jobs
@@ -408,9 +499,18 @@ impl Transfers {
                     url,
                     directory,
                     partial,
+                    session,
                 } = work;
                 let outcome = engine
-                    .receive(&url, &directory, partial, &meter, &throttle, listen)
+                    .receive(
+                        &url,
+                        &directory,
+                        partial,
+                        session.as_deref(),
+                        &meter,
+                        &throttle,
+                        listen,
+                    )
                     .await;
                 transfers.finish(
                     Work {
@@ -418,6 +518,7 @@ impl Transfers {
                         url,
                         directory,
                         partial: None,
+                        session,
                     },
                     outcome,
                 );

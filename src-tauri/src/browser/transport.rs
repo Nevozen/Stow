@@ -86,7 +86,12 @@ fn relay() -> io::Result<()> {
         write_frame(&mut output, &reply)?;
         if matches!(
             reply.as_slice(),
-            b"\"leave\"" | b"\"done\"" | b"\"ready\"" | b"\"watching\"" | b"\"busy\""
+            b"\"leave\""
+                | b"\"done\""
+                | b"\"ready\""
+                | b"\"watching\""
+                | b"\"busy\""
+                | b"\"release\""
         ) {
             break;
         }
@@ -189,7 +194,11 @@ async fn respond(pipe: &mut NamedPipeServer, reply: Reply) -> io::Result<()> {
     .await?
 }
 
-async fn accept(mut pipe: NamedPipeServer, bridge: &Browser, app: &AppHandle) -> io::Result<()> {
+async fn accept(
+    mut pipe: NamedPipeServer,
+    bridge: &Arc<Browser>,
+    app: &AppHandle,
+) -> io::Result<()> {
     match receive(&mut pipe).await? {
         Request::Status => return respond(&mut pipe, bridge.status()).await,
         Request::Probe if bridge.armed() => {}
@@ -210,7 +219,7 @@ async fn accept(mut pipe: NamedPipeServer, bridge: &Browser, app: &AppHandle) ->
 
 async fn conversation(
     pipe: &mut NamedPipeServer,
-    bridge: &Browser,
+    bridge: &Arc<Browser>,
     app: &AppHandle,
     id: &str,
 ) -> io::Result<()> {
@@ -227,7 +236,7 @@ async fn conversation(
             }
         }
         respond(pipe, reply).await?;
-        if matches!(reply, Reply::Leave | Reply::Done) {
+        if matches!(reply, Reply::Leave | Reply::Done | Reply::Release) {
             return Ok(());
         }
     }
