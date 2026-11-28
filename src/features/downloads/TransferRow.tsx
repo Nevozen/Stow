@@ -2,7 +2,7 @@ import { Pause, Play, RotateCw, X } from 'lucide-react'
 import { Actions, IconButton } from '../../components/controls.tsx'
 import type { Action } from '../../components/controls.tsx'
 import { formatBytes, formatEta, formatSpeed } from '../../lib/format.ts'
-import { nonterminal } from '../../lib/transfers.ts'
+import { nonterminal, stateLabel } from '../../lib/transfers.ts'
 import type { Job } from '../../lib/transfers.ts'
 import { FileTile } from './transferUi.tsx'
 
@@ -27,8 +27,8 @@ export function progressText(job: Job): string {
     return parts.join(' · ')
   }
   if (job.state === 'paused') {
-    if (job.source === 'browser') return 'Resume in your browser.'
-    if (!job.resumable) return 'Paused · Resume restarts from the beginning'
+    if (job.source === 'browser' && !job.canResume) return 'Resume in your browser.'
+    if (job.source === 'http' && !job.resumable) return 'Paused · Resume restarts from the beginning'
     const bytes = job.totalBytes !== null ? `${downloaded} of ${formatBytes(job.totalBytes)}` : downloaded
     return `Paused · ${bytes}`
   }
@@ -49,6 +49,7 @@ export function TransferRow({ job, handlers }: { job: Job; handlers: RowHandlers
       <div className="transfer-description">
         <div className="transfer-title">
           <span className="truncate" title={name}>{name}</span>
+          <span className={`chip state-${job.source === 'browser' ? 'browser' : job.state}`}>{stateLabel[job.state]}</span>
         </div>
         <p className="small muted truncate" title={job.filename ? `${job.label} - ${job.host}` : job.host}>
           {job.filename && job.filename !== job.label && <>{job.label} &middot; </>}{job.host}
@@ -69,7 +70,7 @@ export function TransferRow({ job, handlers }: { job: Job; handlers: RowHandlers
             <Pause size={15} aria-hidden="true" />
           </IconButton>
         )}
-        {job.state === 'paused' && job.source === 'http' && (
+        {job.canResume && (
           <IconButton className="round" label={`Resume ${job.label}`} onClick={() => handlers.onResume(job)}>
             <Play size={15} aria-hidden="true" />
           </IconButton>

@@ -1,5 +1,5 @@
 import { Ban, Download, FolderOpen, Gauge, PauseCircle, PlayCircle, Trash2 } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Confirm } from '../../components/Confirm.tsx'
 import { EmptyState, IconButton, SearchBox, SegmentedControl } from '../../components/controls.tsx'
 import type { Action } from '../../components/controls.tsx'
@@ -11,7 +11,7 @@ import type { Job } from '../../lib/transfers.ts'
 import { BrowserFallback } from './BrowserHandoff.tsx'
 import { TransferRow } from './TransferRow.tsx'
 import type { RowHandlers } from './TransferRow.tsx'
-import { CustomLimit, PauseRestart, SPEED_PRESETS, needsPauseConfirm, stopped } from './transferUi.tsx'
+import { CustomLimit, PauseRestart, SPEED_PRESETS, SpeedChart, SpeedGauge, needsPauseConfirm, stopped } from './transferUi.tsx'
 
 type Filter = 'all' | 'active' | 'paused' | 'stopped'
 
@@ -53,6 +53,9 @@ const FILTERS: readonly { value: Filter; label: string }[] = [
   { value: 'stopped', label: 'Stopped' },
 ]
 
+/** Ring buffer of aggregate speed samples (~500 ms cadence while active → ~60 s). */
+const speedHistory: number[] = []
+
 export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: DownloadPageProps) {
   const { notice, problem, run, setNotice, setProblem } = useRunner(refresh)
   const [filter, setFilter] = useState<Filter>('all')
@@ -76,11 +79,18 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
     || job.host.toLowerCase().includes(term))
   const downloading = all.filter((job) => job.state === 'downloading')
   const queued = all.filter((job) => job.state === 'queued')
-  const pausedCount = all.filter((job) => job.state === 'paused' && job.source === 'http').length
+  const pausedCount = all.filter((job) => job.state === 'paused').length
+  const resumableCount = all.filter((job) => job.canResume).length
   const pausable = all.filter((job) => job.canPause)
   const restartCount = pausable.filter(needsPauseConfirm).length
   const stoppedCount = byState('stopped').length
   const totalSpeed = downloading.reduce((sum, job) => sum + (job.speedBytes ?? 0), 0)
+
+  useEffect(() => {
+    speedHistory.push(totalSpeed)
+    if (speedHistory.length > 120) speedHistory.splice(0, speedHistory.length - 120)
+  }, [jobs, totalSpeed])
+  const [speedValue, speedUnit] = formatSpeed(totalSpeed).split(' ')
 
   const summary = all.length === 0
     ? 'Transfers you started from your batches.'
@@ -141,55 +151,90 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
     <>
       <header className="page-header">
         <div><h1>Downloads</h1><p>{summary}</p></div>
-        <div className="header-actions">
-          <SpeedLimitPill limit={settings.speedLimit} busy={limitBusy} onApply={applyLimit} />
-          <button type="button" className="button" disabled={pausable.length === 0}
-            onClick={() => restartCount > 0 ? setConfirm({ kind: 'pauseAll', restarting: restartCount }) : void run(() => transfers.pauseAll())}>
-            <PauseCircle size={15} aria-hidden="true" /> Pause all
-          </button>
-          <button type="button" className="button" disabled={pausedCount === 0}
-            onClick={() => void run(() => transfers.resumeAll())}>
-            <PlayCircle size={15} aria-hidden="true" /> Resume all
-          </button>
-          <IconButton label="Open download folder" className="round"
-            onClick={() => void run(() => transfers.openFolder())}>
-            <FolderOpen size={16} aria-hidden="true" />
-          </IconButton>
-          {stoppedCount > 0 && (
-            <button type="button" className="button" onClick={() => setConfirm({ kind: 'clear', count: stoppedCount })}>
-              <Trash2 size={15} aria-hidden="true" /> Clear stopped
-            </button>
-          )}
-        </div>
       </header>
       {(error || problem) && <p className="error" role="alert">{problem || error}</p>}
       {notice && <p className="operation-status" role="status">{notice}</p>}
-      <div className="toolbar transfer-toolbar">
-        <SegmentedControl label="Filter downloads" value={filter} onChange={setFilter}
-          options={FILTERS.map(({ value, label }) => ({
-            value,
-            label: <>{label} <span className="segment-count">{byState(value).length}</span></>,
-          }))} />
-        {all.length > 0 && <SearchBox label="Search downloads" value={search} onChange={setSearch} />}
-      </div>
-      {!jobs && !error && <p className="muted" role="status">Loading transfers...</p>}
-      {jobs && shown.length === 0 && (
-        <EmptyState icon={filter === 'paused' ? <PauseCircle size={22} /> : filter === 'stopped' ? <Ban size={22} /> : <Download size={22} />}
-          title={filter === 'all' ? 'No downloads yet' : filter === 'active' ? 'Nothing active' : filter === 'paused' ? 'Nothing paused' : 'Nothing stopped'}>
-          <p>{
-            term ? 'No transfers match this search.'
-            : filter === 'all' ? 'Start a download from a saved link in Batches.'
-            : filter === 'active' ? 'Queued and running transfers appear here.'
-            : filter === 'paused' ? 'Paused transfers appear here.'
-            : 'Failed, canceled, and interrupted transfers appear here.'
-          }</p>
-        </EmptyState>
-      )}
-      {shown.length > 0 && (
-        <ul className="transfer-group">
-          {shown.map((job) => <TransferRow key={job.id} job={job} handlers={handlers} />)}
-        </ul>
-      )}
+      <section className="bento" aria-label="Download overview">
+        <div className="card speed-card">
+          <p className="card-label">Current speed</p>
+          <p className="metric">{speedValue}<span className="metric-unit">{speedUnit}</span></p>
+          {downloading.length === 0 ? (
+            <>
+              <SpeedChart samples={[0]} label="Download speed is idle" />
+              <p className="gauge-legend" role="status">Idle</p>
+            </>
+          ) : (
+            <SpeedChart samples={speedHistory}
+              label={`Download speed over the last 60 seconds, currently ${formatSpeed(totalSpeed)}`} />
+          )}
+        </div>
+        <div className="card gauge-card">
+          <p className="card-label">Speed limit</p>
+          <SpeedGauge speed={totalSpeed} limit={settings.speedLimit} />
+          <SpeedLimitPill limit={settings.speedLimit} busy={limitBusy} onApply={applyLimit} />
+        </div>
+        <div className="card queue-card">
+          <p className="card-label">Queue</p>
+          <ul className="queue-counts">
+            <li><span className="dot downloading" aria-hidden="true" />Downloading<strong>{downloading.length}</strong></li>
+            <li><span className="dot queued" aria-hidden="true" />Queued<strong>{queued.length}</strong></li>
+            <li><span className="dot paused" aria-hidden="true" />Paused<strong>{pausedCount}</strong></li>
+            <li><span className="dot stopped" aria-hidden="true" />Stopped<strong>{stoppedCount}</strong></li>
+          </ul>
+          <div className="queue-actions">
+            <button type="button" className="button" disabled={pausable.length === 0}
+              onClick={() => restartCount > 0 ? setConfirm({ kind: 'pauseAll', restarting: restartCount }) : void run(() => transfers.pauseAll())}>
+              <PauseCircle size={15} aria-hidden="true" /> Pause all
+            </button>
+            <button type="button" className="button" disabled={resumableCount === 0}
+              onClick={() => void run(() => transfers.resumeAll())}>
+              <PlayCircle size={15} aria-hidden="true" /> Resume all
+            </button>
+          </div>
+        </div>
+      </section>
+      <section className="card transfers-card" aria-label="Transfers">
+        <div className="card-header">
+          <h2>Transfers</h2>
+          <div className="header-actions">
+            <IconButton label="Open download folder" className="round"
+              onClick={() => void run(() => transfers.openFolder())}>
+              <FolderOpen size={16} aria-hidden="true" />
+            </IconButton>
+            {stoppedCount > 0 && (
+              <button type="button" className="button" onClick={() => setConfirm({ kind: 'clear', count: stoppedCount })}>
+                <Trash2 size={15} aria-hidden="true" /> Clear stopped
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="toolbar transfer-toolbar">
+          <SegmentedControl label="Filter downloads" value={filter} onChange={setFilter}
+            options={FILTERS.map(({ value, label }) => ({
+              value,
+              label: <>{label} <span className="segment-count">{byState(value).length}</span></>,
+            }))} />
+          {all.length > 0 && <SearchBox label="Search downloads" value={search} onChange={setSearch} />}
+        </div>
+        {!jobs && !error && <p className="muted" role="status">Loading transfers...</p>}
+        {jobs && shown.length === 0 && (
+          <EmptyState icon={filter === 'paused' ? <PauseCircle size={22} /> : filter === 'stopped' ? <Ban size={22} /> : <Download size={22} />}
+            title={filter === 'all' ? 'No downloads yet' : filter === 'active' ? 'Nothing active' : filter === 'paused' ? 'Nothing paused' : 'Nothing stopped'}>
+            <p>{
+              term ? 'No transfers match this search.'
+              : filter === 'all' ? 'Start a download from a saved link in Batches.'
+              : filter === 'active' ? 'Queued and running transfers appear here.'
+              : filter === 'paused' ? 'Paused transfers appear here.'
+              : 'Failed, canceled, and interrupted transfers appear here.'
+            }</p>
+          </EmptyState>
+        )}
+        {shown.length > 0 && (
+          <ul className="transfer-group">
+            {shown.map((job) => <TransferRow key={job.id} job={job} handlers={handlers} />)}
+          </ul>
+        )}
+      </section>
       {browser?.itemId && <BrowserFallback itemId={browser.itemId} label={browser.label}
         onOpen={() => setNotice('Waiting for a matching browser download.')} onClose={() => setBrowser(undefined)} />}
       {confirm?.kind === 'cancel' && (

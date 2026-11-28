@@ -421,6 +421,113 @@ test('browser handoff asks in Stow, tracks real bytes, and keeps the file in its
   }
 })
 
+test('protocol v2 hands the confirmed download to Stow with cookies, then pauses and resumes', async () => {
+  const extensionId = 'emlcbknngipddjejmjecjlnfmihoekga'
+  const directory = await mkdtemp(join(tmpdir(), 'stow-takeover-'))
+  const filename = 'takeover.bin'
+  const payload = globalThis.Buffer.from(Uint8Array.from({ length: 256 * 1024 }, (_, index) => index % 251))
+  const seen = []
+  const server = httpServer((request, response) => {
+    if (request.url === '/confirm') {
+      response.writeHead(200, { 'Content-Type': 'text/html' })
+      response.end('<!doctype html><title>Takeover confirmation fixture</title>')
+      return
+    }
+    if (request.url !== '/file') {
+      response.writeHead(404).end()
+      return
+    }
+    if (request.headers.cookie !== 'session=fixture') {
+      response.writeHead(403, { 'Content-Type': 'text/html' }).end('Sign in first.')
+      return
+    }
+    const offset = Number(request.headers.range?.match(/^bytes=(\d+)-$/)?.[1] ?? 0)
+    seen.push(offset)
+    const headers = {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': payload.length - offset,
+      'Accept-Ranges': 'bytes',
+      ETag: '"takeover-v1"',
+    }
+    if (offset > 0) {
+      assert.equal(request.headers['if-range'], '"takeover-v1"')
+      headers['Content-Range'] = `bytes ${offset}-${payload.length - 1}/${payload.length}`
+      response.writeHead(206, headers)
+      response.end(payload.subarray(offset))
+      return
+    }
+    headers['Content-Disposition'] = `attachment; filename="${filename}"`
+    response.writeHead(200, headers)
+    response.write(payload.subarray(0, 64 * 1024))
+    // The rest is withheld: pausing interrupts this response, resuming re-asks
+    // for the remainder with a Range request.
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const origin = `http://127.0.0.1:${server.address().port}`
+  const dest = join(directory, 'library', 'downloads')
+  let app
+  let native
+  const invoke = (command, args = {}) => app.evaluate(
+    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`,
+  )
+  try {
+    app = await startDesktop(directory)
+    await textAppears(app, 'h2', 'No batches yet')
+    await click(app, 'New batch')
+    await fill(app, 'input[aria-label="Batch name"]', 'Takeover files')
+    await key(app, 'Enter', 13)
+    await click(app, 'Add link')
+    await fill(app, 'dialog[open] input[placeholder="https://example.com/file.zip"]', `${origin}/confirm`)
+    await fill(app, 'dialog[open] input[placeholder="Use the file name or host"]', 'Takeover file')
+    await click(app, 'Download now')
+    await textAppears(app, 'dialog[open] h2', 'Continue download in browser?')
+    await click(app, 'Continue in browser')
+    await waitFor(() => app.evaluate('!document.querySelector("dialog[open]")'), 'the browser handoff to arm')
+
+    native = nativeMessenger(directory, extensionId)
+    assert.equal(await native.ask({ type: 'probe' }), 'match')
+    assert.equal(await native.ask({ type: 'claim', origins: [origin] }), 'hold')
+    assert.equal(await native.ask({
+      type: 'offer', origin, filename, total: payload.length, received: 16, finished: false, controls: 2,
+    }), 'wait')
+    await textAppears(app, 'dialog[open] h2', 'Download in Stow?')
+    await click(app, 'Download')
+    await waitFor(async () => await native.ask({ type: 'poll' }) === 'send', 'the transfer request')
+    assert.equal(await native.ask({
+      type: 'transfer', url: `${origin}/file`, referrer: origin,
+      userAgent: 'stow-fixture/1.0', cookie: 'session=fixture',
+    }), 'wait')
+    await waitFor(async () => await native.ask({ type: 'poll' }) === 'release', 'takeover adoption')
+
+    await click(app, 'Downloads')
+    const running = await waitFor(async () => (await invoke('list_jobs')).find(
+      (job) => job.state === 'downloading' && job.downloadedBytes > 0,
+    ), 'the adopted download')
+    assert.equal(running.source, 'http')
+    assert.equal(running.canPause, true)
+    await screenshot(app, 'takeover')
+    await click(app, 'Pause Takeover file')
+    const paused = await waitFor(async () => (await invoke('list_jobs')).find(
+      (job) => job.id === running.id && job.state === 'paused' && job.canResume,
+    ), 'the paused takeover')
+    assert.ok(paused.downloadedBytes >= 64 * 1024)
+    await click(app, 'Resume Takeover file')
+    const completed = await waitFor(async () => (await invoke('list_jobs')).find(
+      (job) => job.id === running.id && job.state === 'completed',
+    ), 'the completed takeover')
+    assert.equal(completed.filename, filename)
+    assert.deepEqual(await readFile(join(dest, filename)), payload)
+    assert.deepEqual(seen.filter((offset) => offset > 0), [paused.downloadedBytes])
+    assert.deepEqual((await invoke('list_jobs')).filter((job) => job.source === 'browser'), [])
+  } finally {
+    await native?.stop()
+    await app?.stop()
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
+  }
+})
+
 async function browserHandoffFixture(name, registry, exe) {
   const browserTag = name.toLowerCase()
   const directory = await realpath(await mkdtemp(join(tmpdir(), `stow-${browserTag}-`)))

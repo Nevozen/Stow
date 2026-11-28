@@ -104,7 +104,7 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
     }
     return [
       ...(job.canPause ? [{ label: 'Pause', run: () => needsPauseConfirm(job) ? setModal({ pause: job }) : void perform(async () => { await transfers.pause(job.id); await refreshJobs() }) }] : []),
-      ...(job.state === 'paused' && job.source === 'http' ? [{ label: 'Resume', run: () => void perform(async () => { await transfers.resume(job.id); await refreshJobs() }) }] : []),
+      ...(job.canResume ? [{ label: 'Resume', run: () => void perform(async () => { await transfers.resume(job.id); await refreshJobs() }) }] : []),
       { label: 'Cancel download', danger: true, run: () => setModal({ cancel: job }) },
     ]
   }

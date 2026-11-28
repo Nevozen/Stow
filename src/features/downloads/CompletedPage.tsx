@@ -33,6 +33,8 @@ export function CompletedPage({ jobs, error, refresh }: {
     if (sort === 'size') return b.downloadedBytes - a.downloadedBytes
     return (b.finishedAt ?? '').localeCompare(a.finishedAt ?? '')
   })
+  const totalBytes = shown.reduce((sum, job) => sum + job.downloadedBytes, 0)
+  const missingCount = shown.filter((job) => job.missing).length
 
   function menu(job: Job): Action[] {
     const itemId = job.itemId
@@ -56,66 +58,87 @@ export function CompletedPage({ jobs, error, refresh }: {
       {(error || problem) && <p className="error" role="alert">{problem || error}</p>}
       {notice && <p className="operation-status" role="status">{notice}</p>}
       {shown.length > 0 && (
-        <div className="toolbar transfer-toolbar">
-          <SegmentedControl label="Sort completed files" value={sort} onChange={setSort}
-            options={[
-              { value: 'newest', label: 'Newest' },
-              { value: 'name', label: 'Name' },
-              { value: 'size', label: 'Size' },
-            ]} />
-          <SearchBox label="Search completed" value={search} onChange={setSearch} />
-        </div>
+        <section className="bento stats" aria-label="Completed files">
+          <div className="card stat">
+            <p className="card-label">Files</p>
+            <p className="metric">{shown.length}</p>
+          </div>
+          <div className="card stat">
+            <p className="card-label">Total size</p>
+            <p className="metric">{formatBytes(totalBytes)}</p>
+          </div>
+          {missingCount > 0 && (
+            <div className="card stat">
+              <p className="card-label">Missing</p>
+              <p className="metric danger-text">{missingCount}</p>
+            </div>
+          )}
+        </section>
       )}
-      {!jobs && !error && <p className="muted" role="status">Loading transfers...</p>}
-      {jobs && shown.length === 0 && (
-        <EmptyState icon={<Archive size={22} />} title="No completed downloads">
-          <p>Completed files will appear here.</p>
-        </EmptyState>
-      )}
-      {jobs && shown.length > 0 && searched.length === 0 && (
-        <EmptyState icon={<Archive size={22} />} title="No matching files">
-          <p>No completed downloads match this search.</p>
-        </EmptyState>
-      )}
-      {searched.length > 0 && (
-        <ul className="transfer-group">
-          {searched.map((job) => {
-            const name = job.filename ?? job.label
-            return (
-              <li className="transfer-row" key={job.id}>
-                <FileTile name={name} />
-                <div className="transfer-description">
-                  <div className="transfer-title">
-                    <span className="truncate" title={name}>{name}</span>
+      <section className="card" aria-label="Completed files list">
+        {shown.length > 0 && (
+          <div className="toolbar transfer-toolbar">
+            <SegmentedControl label="Sort completed files" value={sort} onChange={setSort}
+              options={[
+                { value: 'newest', label: 'Newest' },
+                { value: 'name', label: 'Name' },
+                { value: 'size', label: 'Size' },
+              ]} />
+            <SearchBox label="Search completed" value={search} onChange={setSearch} />
+          </div>
+        )}
+        {!jobs && !error && <p className="muted" role="status">Loading transfers...</p>}
+        {jobs && shown.length === 0 && (
+          <EmptyState icon={<Archive size={22} />} title="No completed downloads">
+            <p>Completed files will appear here.</p>
+          </EmptyState>
+        )}
+        {jobs && shown.length > 0 && searched.length === 0 && (
+          <EmptyState icon={<Archive size={22} />} title="No matching files">
+            <p>No completed downloads match this search.</p>
+          </EmptyState>
+        )}
+        {searched.length > 0 && (
+          <ul className="transfer-group">
+            {searched.map((job) => {
+              const name = job.filename ?? job.label
+              return (
+                <li className="transfer-row" key={job.id}>
+                  <FileTile name={name} />
+                  <div className="transfer-description">
+                    <div className="transfer-title">
+                      <span className="truncate" title={name}>{name}</span>
+                      {job.missing && <span className="chip state-failed">Missing</span>}
+                    </div>
+                    <p className="small muted truncate" title={job.filename ? `${job.label} - ${job.host}` : job.host}>
+                      {job.filename && job.filename !== job.label && <>{job.label} &middot; </>}{job.host}
+                      {job.source === 'browser' && <> &middot; Browser handoff</>}
+                      {!job.itemId && <> &middot; Link removed</>}
+                    </p>
+                    <p className={`small numbers ${job.missing ? 'danger-text' : 'muted'}`}>
+                      {job.missing ? 'File missing' : <>{formatBytes(job.downloadedBytes)}{job.finishedAt ? <> &middot; <time dateTime={job.finishedAt}>{formatDateTime(job.finishedAt)}</time></> : ''}</>}
+                    </p>
                   </div>
-                  <p className="small muted truncate" title={job.filename ? `${job.label} - ${job.host}` : job.host}>
-                    {job.filename && job.filename !== job.label && <>{job.label} &middot; </>}{job.host}
-                    {job.source === 'browser' && <> &middot; Browser handoff</>}
-                    {!job.itemId && <> &middot; Link removed</>}
-                  </p>
-                  <p className={`small numbers ${job.missing ? 'danger-text' : 'muted'}`}>
-                    {job.missing ? 'File missing' : <>{formatBytes(job.downloadedBytes)}{job.finishedAt ? <> &middot; <time dateTime={job.finishedAt}>{formatDateTime(job.finishedAt)}</time></> : ''}</>}
-                  </p>
-                </div>
-                <div className="row-actions">
-                  {!job.missing && (
-                    <>
-                      <IconButton className="round" label={`Open ${name}`} onClick={() => setOpening(job)}>
-                        <ExternalLink size={15} aria-hidden="true" />
-                      </IconButton>
-                      <IconButton className="round" label={`Show ${name} in folder`}
-                        onClick={() => void run(() => transfers.reveal(job.id))}>
-                        <FolderSearch size={15} aria-hidden="true" />
-                      </IconButton>
-                    </>
-                  )}
-                  {menu(job).length > 0 && <Actions label={`Actions for ${job.label}`} items={menu(job)} />}
-                </div>
-              </li>
-            )
-          })}
-        </ul>
-      )}
+                  <div className="row-actions">
+                    {!job.missing && (
+                      <>
+                        <IconButton className="round" label={`Open ${name}`} onClick={() => setOpening(job)}>
+                          <ExternalLink size={15} aria-hidden="true" />
+                        </IconButton>
+                        <IconButton className="round" label={`Show ${name} in folder`}
+                          onClick={() => void run(() => transfers.reveal(job.id))}>
+                          <FolderSearch size={15} aria-hidden="true" />
+                        </IconButton>
+                      </>
+                    )}
+                    {menu(job).length > 0 && <Actions label={`Actions for ${job.label}`} items={menu(job)} />}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </section>
       {opening && (
         <Confirm title="Open downloaded file?" action="Open file"
           onClose={() => setOpening(undefined)}

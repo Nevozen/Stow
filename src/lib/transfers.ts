@@ -18,6 +18,7 @@ export interface Job {
   createdAt: string
   finishedAt: string | null
   canPause: boolean
+  canResume: boolean
   resumable: boolean
   speedBytes: number | null
   missing: boolean
