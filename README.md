@@ -76,8 +76,16 @@ companion; nothing is installed into your browser by Stow or its installer.
    link's actions after a browser-required attempt. In the browser, sign in
    or confirm the download (for example **Tetap download** on Drive) if the site
    asks. When the browser offers the matching file, choose **Download** in
-   Stow. A finished file offers **Add to history** instead.
-   **Keep in browser** leaves it untracked.
+   Stow. With companion 0.2.0 or newer, Stow then takes over the transfer: the
+   companion sends the confirmed file's final URL, the cookies for that exact
+   URL, the browser's User-Agent, and the referrer page's origin to Stow on
+   this machine, and Stow's own engine downloads the file with full
+   pause/resume and speed-limit control. The browser download is cancelled
+   and erased. If the takeover check fails — the site still answers with a
+   page, an error status, or the connection can't be validated — Stow falls
+   back to tracking the browser transfer instead, and Pause/Resume then ask
+   the browser to pause and resume it. A finished file offers
+   **Add to history** instead. **Keep in browser** leaves it untracked.
 
 If the Stow dialog does not appear, open **Stow Browser Handoff** from the
 browser Extensions menu. Its toolbar popup shows whether Stow is connected,
@@ -88,14 +96,30 @@ no browser transfer to track. When testing Stow, disable that extension in
 the same browser profile. Reload the unpacked Stow extension after updates.
 
 Only the next matching HTTP(S) download is eligible, for three minutes after
-you choose **Continue in browser**. Stow does not import browsing history,
-send cookies, or bypass access controls, download warnings, or provider
-confirmations. The browser remains the transfer engine and uses its own local
-download folder. Browser bytes may start arriving before the companion can
-pause the transfer. Pause/resume for an approved handoff stays in the browser;
-Stow can request cancellation. If the companion or Stow disconnects, check
-the browser's Downloads: an approved browser transfer may keep running, but
+you choose **Continue in browser**. Stow does not import browsing history or
+bypass access controls, download warnings, or provider confirmations. On a
+takeover, the companion asks the browser only for the cookies of the exact
+confirmed file URL and sends them — with the User-Agent and the referrer
+origin — to Stow over the local native-messaging pipe. These values stay in
+memory only: they are never written to Stow's database, never logged, never
+shown in the interface, and are dropped when the transfer ends or Stow
+closes. They are accepted only for the capture you just approved, and only
+the referrer's origin leaves the browser, never the full page address. A
+retry after a failure or a restart uses the saved link without those
+headers, so a signed-in transfer may need the browser again. When Stow
+tracks a browser transfer instead, the browser remains the transfer engine
+and uses its own local download folder; its speed limit is the browser's.
+Browser bytes may start arriving before the companion can pause the
+transfer, and pause/resume is then forwarded to the browser. Stow can
+request cancellation. If the companion or Stow disconnects, check the
+browser's Downloads: an approved browser transfer may keep running, but
 Stow marks its own attempt interrupted and does not start it again.
+
+The 0.2.0 companion adds the `cookies` permission and `<all_urls>` host
+access so it can read the confirmed URL's cookies and relay the final
+address; the earlier companion keeps working but only offers browser
+tracking. Reload the unpacked extension after pulling this change so the
+new permissions take effect.
 
 Without the companion, **Continue in browser** simply opens the page. An
 ordinary browser download, a private-window download, or a transfer that the
