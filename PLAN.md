@@ -1,6 +1,6 @@
 # Stow — Technical Architecture and Development Plan
 
-Status: proposed | Implementation authority: PRODUCT.md and DESIGN.md; engineering and delivery policy: AGENTS.md. If a requirement is inconsistent, resolve it explicitly without weakening safety, quality or user intent. Update this plan as actual implementation decisions change. No milestone is marked complete until verified.
+Implementation authority: PRODUCT.md and DESIGN.md; engineering and delivery policy: AGENTS.md. If a requirement is inconsistent, resolve it explicitly without weakening safety, quality or user intent. Update this plan as actual implementation decisions change. No milestone is marked complete until verified.
 
 ## 1. Technical direction
 
@@ -112,9 +112,10 @@ Execute incrementally in order. Each milestone should be a working, independentl
 - Gate: full product flows in real desktop app where possible; settings persist. Example: `feat(settings): Add persistent download preferences`.
 - Verified: 13 Rust tests and both native WebView2 smoke tests passed. They cover offline bulk review, layout/theme/concurrency persistence, directory validation and persistence, visible transfer progress and completion history, missing-file status, and choosing to stay or stop on close. The tests do not launch a browser or external file handler.
 
-### M4 — MVP hardening and delivery [ ]
+### M4 — MVP hardening and delivery [x]
 - Review security, error handling, edge cases, accessibility, UI at different widths, both themes. Check licenses, build/install packaging, version metadata, README actual features and limitations. Test Windows artifact on Windows if possible; do not claim verified on unsupported host. CI should exercise real relevant checks on PRs, including Windows target build where feasible; no publishing/releases/deployment without approval.
 - Gate: relevant full validation, actual desktop smoke test and package build where available, no fake functionality. Report every blocked test. Example: `test(app): Cover offline collection and transfer lifecycle`.
+- Verified locally on Windows x64: frontend checks, Rust formatting and Clippy, 15 Rust tests, two native WebView2 tests, and an unsigned NSIS debug bundle (zlib). The desktop tests cover unknown totals, queue limits, partial-file cleanup, and explicit retry after restart. Light and dark layouts were inspected at normal and narrow sizes. The installer was built, not installed. The final Windows MSVC and release-package checks remain PR merge gates.
 
 ### Later — not in initial MVP
 Opt-in size resolution, data-budget planning, scheduling, authorized provider integrations, clipboard/browser integration, additional OS verification. Do not implement before MVP gates unless user explicitly changes scope.

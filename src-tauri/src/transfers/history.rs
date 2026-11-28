@@ -236,9 +236,9 @@ impl Library {
                     end.fault.map(|fault| fault.code), end.fault.map(|fault| fault.message), end.state.is_active()],
             )?;
             if changed != 1 { return Err(Fault::JOB_STATE) }
-            if let Some(file) = end.file {
+            if let Some(size) = final_size {
                 tx.execute("UPDATE items SET known_size_bytes = ?2
-                    WHERE id = (SELECT item_id FROM download_jobs WHERE id = ?1)", params![id, file.bytes as i64])?;
+                    WHERE id = (SELECT item_id FROM download_jobs WHERE id = ?1)", params![id, size as i64])?;
             }
             Ok(())
         })

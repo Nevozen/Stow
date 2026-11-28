@@ -508,6 +508,46 @@ mod tests {
     }
 
     #[test]
+    fn upgrades_a_version_one_library_without_changing_its_saved_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("library.sqlite3");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("../migrations/001-library.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO batches(id, name) VALUES ('batch-id', 'Archives');
+             INSERT INTO items(id, batch_id, original_url, display_label, host, position)
+             VALUES ('item-id', 'batch-id', 'https://example.test/archive.zip?token=keep',
+                     'Archive', 'example.test', 0);
+             UPDATE settings SET theme = 'dark', layout = 'grid';
+             UPDATE app_metadata SET next_batch_number = 4;
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(conn);
+
+        let library = Library::open(&path).unwrap();
+        let detail = library.detail("batch-id").unwrap();
+        assert_eq!(detail.batch.name, "Archives");
+        assert_eq!(detail.batch.completed_count, 0);
+        assert_eq!(detail.items[0].display_label, "Archive");
+        assert_eq!(
+            library.item_url("item-id").unwrap(),
+            "https://example.test/archive.zip?token=keep"
+        );
+        assert_eq!(
+            library.settings().unwrap(),
+            Settings {
+                theme: Theme::Dark,
+                layout: Layout::Grid,
+                download_directory: None,
+                concurrency: 2,
+            }
+        );
+        assert_eq!(library.create_batch().unwrap().name, "Batch 4");
+    }
+
+    #[test]
     fn rejects_a_newer_schema_without_changing_it() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("library.sqlite3");

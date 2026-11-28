@@ -90,13 +90,13 @@ impl Transfers {
             return Err(Fault::JOB_STATE);
         }
         let settings = self.library.settings()?;
-        let directory = settings
-            .download_directory
-            .as_deref()
-            .map(std::path::Path::new)
-            .or(self.default_directory())
-            .ok_or(Fault::STORAGE)?;
-        let root = files::directory(directory)?;
+        let root = if let Some(directory) = settings.download_directory {
+            let directory = PathBuf::from(directory);
+            files::verify_directory(&directory)?;
+            directory
+        } else {
+            files::directory(self.default_directory().ok_or(Fault::STORAGE)?)?
+        };
         let work = self.library.enqueue(batch, ids, intent, &root)?;
         let started = work.len();
         queue.pending.extend(work);
@@ -108,23 +108,29 @@ impl Transfers {
     }
 
     pub fn jobs(&self) -> Result<Vec<Job>> {
-        let queue = self.lock()?;
-        if let Some(fault) = queue.failure {
-            return Err(fault);
-        }
-        let mut jobs = self.library.jobs()?;
-        for job in &mut jobs {
-            if let Some(running) = queue.running.get(&job.id) {
-                let progress = running.inspect();
-                job.downloaded_bytes = progress.downloaded;
-                job.total_bytes = progress.total;
-                job.can_pause = progress.can_pause;
+        let mut jobs = {
+            let queue = self.lock()?;
+            if let Some(fault) = queue.failure {
+                return Err(fault);
             }
-            if job.state == JobState::Completed {
-                job.missing = !job
-                    .path()
-                    .is_some_and(|path| files::is_managed_file(&job.directory, &path));
+            let mut jobs = self.library.jobs()?;
+            for job in &mut jobs {
+                if let Some(running) = queue.running.get(&job.id) {
+                    let progress = running.inspect();
+                    job.downloaded_bytes = progress.downloaded;
+                    job.total_bytes = progress.total;
+                    job.can_pause = progress.can_pause;
+                }
             }
+            jobs
+        };
+        for job in jobs
+            .iter_mut()
+            .filter(|job| job.state == JobState::Completed)
+        {
+            job.missing = !job
+                .path()
+                .is_some_and(|path| files::is_managed_file(&job.directory, &path));
         }
         Ok(jobs)
     }

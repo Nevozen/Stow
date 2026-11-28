@@ -173,9 +173,10 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
                 <span className="item-size small muted" aria-label={size === null ? 'Unknown size' : undefined}>
                   {size === null ? <>&mdash;</> : formatBytes(size)}
                 </span>
-                <span className={`item-state small ${job?.state === 'completed' ? 'success-text' : 'muted'}`} title={job?.message ?? undefined}>
-                  {job ? stateLabel[job.state] : 'Saved'}
+                <span className={`item-state small ${job?.state === 'completed' && !job.missing ? 'success-text' : 'muted'}`} title={job?.message ?? undefined}>
+                  {job?.missing ? 'File missing' : job ? stateLabel[job.state] : 'Saved'}
                   {job?.state === 'downloading' && <small className="item-progress">{formatBytes(job.downloadedBytes)}</small>}
+                  {completed.has(item.id) && job?.state !== 'completed' && <small className="item-progress success-text">Previously completed</small>}
                 </span>
                 <div className="item-actions">
                   {canStart && <IconButton label={`Download ${item.displayLabel}`} onClick={() => void perform(() => start(item, 'start'))}>
@@ -249,6 +250,7 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
           setNotice(`${counted(result.started, 'download')} requested${result.skipped ? `; ${result.skipped} skipped` : ''}.`)
         }}>
         <p>{counted(modal.preview.ids.length, 'eligible link')}. Known total: {formatBytes(modal.preview.knownBytes)}.</p>
+        {modal.preview.knownBytes > 0 && <p className="muted small">Known sizes come from previous attempts and may change.</p>}
         {modal.preview.unknownCount > 0 && <p className="warning-text">{counted(modal.preview.unknownCount, 'link')} with unknown size.</p>}
         {modal.preview.skipped > 0 && <p className="muted">{counted(modal.preview.skipped, 'link')} skipped.</p>}
       </Confirm>}

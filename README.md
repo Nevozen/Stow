@@ -26,20 +26,22 @@ Settings can choose another existing folder and a concurrency limit of 1–5
 are sanitized and collisions get a new name. Known share pages and detected HTML
 responses are not saved as files; explicitly open them in a browser or copy
 their original link. Stow doesn't use browser cookies, resolve provider links
-or track downloads you start there.
+or track downloads you start there. The engine makes direct connections
+without system proxy settings and does not decode compressed HTTP responses.
 
 Pause is available in the same session when the server supplies a known length,
-byte ranges, and a strong ETag. If it cannot confirm the same file on resume,
-retry starts over. On close with work in progress, choose to stay or stop and
-exit. Stow cleans up its partial files on cancellation or normal exit. A hard
-process termination can leave `.stow-*.part` files in the destination. The next
-launch records interrupted attempts without touching those files or recontacting
-the host; retry is explicit.
+byte ranges, and a strong ETag. If the server cannot confirm the same file on
+resume, retry starts over. When a server doesn't report a total, Stow shows
+bytes received without a percentage. On close with work in progress, choose to
+stay or stop and exit. Stow cleans up its partial files on cancellation or normal
+exit. A hard process termination can leave `.stow-*.part` files in the
+destination. The next launch records interrupted attempts without touching those
+files or recontacting the host; retry is explicit.
 
 ## Develop on Windows
 
 - Node.js 24 and npm.
-- Stable Rust (1.90 or newer), with `rustfmt` and `clippy`.
+- Stable Rust (1.90 or newer) for Windows MSVC, with `rustfmt` and `clippy`.
 - Visual Studio Build Tools with Desktop development with C++ and a recent
   Windows SDK, and Microsoft Edge WebView2 Runtime. See
   [Tauri's Windows prerequisites](https://v2.tauri.app/start/prerequisites/).
@@ -67,13 +69,18 @@ npm run tauri build -- --no-bundle --ci
 
 To smoke-test the native WebView2 app locally, run
 `npm run tauri build -- --debug --no-bundle --ci` followed by
-`npm run test:desktop`. The test starts and stops its own process and temporary
-library and WebView2 profile. Run it in an interactive Windows desktop session.
-Set `STOW_CAPTURE_SCREENSHOTS=1` to capture test fixtures in `test-results/`.
+`npm run test:desktop`. The tests start and stop their own process, temporary
+library, and WebView2 profiles. They use only local HTTP fixtures and do not
+open external apps. Run them in an interactive Windows desktop session. Set
+`STOW_CAPTURE_SCREENSHOTS=1` to capture test fixtures in `test-results/`.
 
-Run `npm run tauri build -- --ci` to build the Windows NSIS installer. This is
-a local build, not a distribution or release step. No distribution license has
-been designated for Stow; dependencies have their own licenses.
+Run `npm run tauri build -- --ci` to build the unsigned Windows NSIS installer
+under `src-tauri/target/release/bundle/nsis/`. Windows CI runs the desktop smoke
+tests and builds the installer without publishing it. Windows x64 is the tested
+target; other platforms are not supported yet. No distribution license has been
+designated for Stow. Dependencies have their own licenses: Tauri and Reqwest
+offer Apache-2.0 or MIT, React and rusqlite use MIT, Lucide uses ISC, and SQLite
+is public domain.
 
 The application ID is `com.nevozen.stow`. On Windows the library is
 `%LOCALAPPDATA%\com.nevozen.stow\stow.sqlite3`. It includes original URLs,

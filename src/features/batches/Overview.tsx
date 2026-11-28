@@ -1,5 +1,5 @@
 import { Archive, FolderClosed, Plus, Search } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Confirm } from '../../components/Confirm.tsx'
 import { Actions, EmptyState, SearchBox } from '../../components/controls.tsx'
 import { counted, formatDay } from '../../lib/format.ts'
@@ -7,13 +7,21 @@ import { faultMessage, library } from '../../lib/library.ts'
 import type { Batch } from '../../lib/models.ts'
 import { useLoad } from '../../lib/useLoad.ts'
 
-export function Overview({ open }: { open: (id: string, rename?: boolean) => void }) {
+export function Overview({ completions, open }: { completions: number; open: (id: string, rename?: boolean) => void }) {
   const { data, error, reload } = useLoad(library.batches)
   const [search, setSearch] = useState('')
   const [creating, setCreating] = useState(false)
   const [problem, setProblem] = useState('')
   const [removing, setRemoving] = useState<Batch>()
+  const lastCompletions = useRef(completions)
   const filtered = data?.filter(({ name }) => name.toLowerCase().includes(search.trim().toLowerCase())) ?? []
+
+  useEffect(() => {
+    if (lastCompletions.current !== completions) {
+      lastCompletions.current = completions
+      void reload()
+    }
+  }, [completions, reload])
 
   async function create() {
     setCreating(true)

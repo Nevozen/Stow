@@ -14,6 +14,10 @@ use std::sync::Arc;
 use tauri::{Emitter, Manager, WindowEvent};
 
 fn main() {
+    let context = tauri::generate_context!();
+    #[cfg(all(windows, debug_assertions))]
+    let context = desktop_test_context(context);
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -75,6 +79,33 @@ fn main() {
                 let _ = window.emit("stow-close-requested", ());
             }
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("could not start Stow");
+}
+
+#[cfg(all(windows, debug_assertions))]
+fn desktop_test_context(mut context: tauri::Context<tauri::Wry>) -> tauri::Context<tauri::Wry> {
+    if std::env::var_os("STOW_TEST_DATA_DIR").is_some()
+        && let Some(profile) = std::env::var_os("STOW_TEST_WEBVIEW_DIR")
+        && let Some(port) = std::env::var("STOW_TEST_DEVTOOLS_PORT")
+            .ok()
+            .and_then(|port| port.parse::<std::num::NonZeroU16>().ok())
+        && let Some(window) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|window| window.label == "main")
+    {
+        // WebView2 can discard DevTools environment arguments on elevated CI runners.
+        window.data_directory = Some(profile.into());
+        window.additional_browser_args = Some(format!(
+            "{} --remote-debugging-address=127.0.0.1 --remote-debugging-port={port}",
+            window
+                .additional_browser_args
+                .as_deref()
+                .unwrap_or_default()
+        ));
+    }
+    context
 }

@@ -161,7 +161,7 @@ impl HttpEngine {
         if is_share_page(&link.parsed) {
             return Err(Fault::BROWSER.into());
         }
-        files::directory(root)?;
+        files::verify_directory(root)?;
         let mut response = if let Some(part) = partial.as_ref() {
             let request = self
                 .range_client

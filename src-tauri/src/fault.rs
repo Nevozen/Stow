@@ -51,6 +51,10 @@ impl Fault {
         "directory_permission",
         "Stow does not have permission to write to the download folder.",
     );
+    pub const DIRECTORY_CHANGED: Self = Self::new(
+        "directory_changed",
+        "The download folder no longer resolves to the selected location. Check Settings and retry.",
+    );
     pub const ENGINE: Self = Self::new("engine_unavailable", "The download engine is unavailable.");
     pub const NETWORK: Self = Self::new("network", "The connection failed or stopped responding.");
     pub const HTTP_PERMISSION: Self = Self::new(

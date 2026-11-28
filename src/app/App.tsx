@@ -21,6 +21,7 @@ export function App() {
   const { data: jobs, error: transferError, reload: refreshJobs } = useLoad(transfers.jobs)
   const [exitRequested, setExitRequested] = useState(false)
   const active = jobs?.some(nonterminal) ?? false
+  const completions = jobs?.filter((job) => job.state === 'completed').length ?? 0
   const pane = useRef<HTMLElement>(null)
 
   useEffect(() => {
@@ -29,8 +30,16 @@ export function App() {
 
   useEffect(() => {
     if (!active) return
-    const timer = globalThis.setInterval(() => void refreshJobs(), 500)
-    return () => globalThis.clearInterval(timer)
+    let stopped = false
+    async function tick() {
+      await refreshJobs()
+      if (!stopped) timer = globalThis.setTimeout(tick, 500)
+    }
+    let timer = globalThis.setTimeout(tick, 500)
+    return () => {
+      stopped = true
+      globalThis.clearTimeout(timer)
+    }
   }, [active, refreshJobs])
 
   useEffect(() => {
@@ -88,7 +97,7 @@ export function App() {
         ) : page.type === 'downloads' || page.type === 'completed' ? (
           <TransferPages key={page.type} completedPage={page.type === 'completed'} jobs={jobs} error={transferError} refresh={refreshJobs} />
         ) : (
-          <Overview open={(id, rename = false) => go({ type: 'batch', id, rename })} />
+          <Overview completions={completions} open={(id, rename = false) => go({ type: 'batch', id, rename })} />
         )}
       </main>
       {exitRequested && <Confirm title="Stop downloads and exit?" action="Stop and exit" dismiss="Keep Stow open" danger

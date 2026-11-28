@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
-    fault::Result,
+    fault::{Fault, Result},
     transfers::{Enqueued, Intent, Job, Preview, Transfers},
 };
 
@@ -25,8 +25,11 @@ pub fn default_directory(app: &tauri::App) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-pub fn list_jobs(state: State<'_, TransferState>) -> Result<Vec<Job>> {
-    state.get()?.jobs()
+pub async fn list_jobs(state: State<'_, TransferState>) -> Result<Vec<Job>> {
+    let transfers = Arc::clone(state.get()?);
+    tauri::async_runtime::spawn_blocking(move || transfers.jobs())
+        .await
+        .map_err(|_| Fault::ENGINE)?
 }
 
 #[tauri::command]

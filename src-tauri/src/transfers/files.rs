@@ -32,22 +32,27 @@ pub fn directory(path: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 
+pub fn verify_directory(root: &Path) -> Result<()> {
+    if directory(root)? == root {
+        Ok(())
+    } else {
+        Err(Fault::DIRECTORY_CHANGED)
+    }
+}
+
 impl Output {
     pub fn create(root: &Path, suggested: &str) -> Result<Self> {
-        let root = directory(root)?;
         #[cfg(windows)]
-        let lease = lock_directory(&root)?;
-        if directory(&root)? != root {
-            return Err(Fault::STORAGE);
-        }
+        let lease = lock_directory(root)?;
+        verify_directory(root)?;
         let partial = tempfile::Builder::new()
             .prefix(".stow-")
             .suffix(".part")
-            .tempfile_in(&root)
+            .tempfile_in(root)
             .map_err(storage)?;
         Ok(Self {
             partial,
-            root,
+            root: root.to_owned(),
             filename: safe_filename(suggested),
             #[cfg(windows)]
             _directory: lease,
@@ -59,12 +64,11 @@ impl Output {
     }
 
     pub fn publish(self, bytes: u64) -> Result<Published> {
-        if directory(&self.root)? != self.root
-            || self.partial.as_file().metadata().map_err(storage)?.len() != bytes
-        {
+        if self.partial.as_file().metadata().map_err(storage)?.len() != bytes {
             return Err(Fault::STORAGE);
         }
         self.partial.as_file().sync_all().map_err(storage)?;
+        verify_directory(&self.root)?;
         let mut partial = self.partial;
         for index in 0..10_000 {
             let path = self.root.join(numbered(&self.filename, index));
@@ -89,7 +93,7 @@ impl Output {
 
 pub fn is_managed_file(root: &Path, path: &Path) -> bool {
     path.parent() == Some(root)
-        && directory(root).is_ok_and(|actual| actual == root)
+        && verify_directory(root).is_ok()
         && fs::symlink_metadata(path).is_ok_and(|metadata| {
             if !metadata.is_file() {
                 return false;
@@ -222,7 +226,7 @@ mod tests {
     fn publishing_never_overwrites_an_existing_file_and_removes_partial() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("archive.zip"), b"keep me").unwrap();
-        let mut output = Output::create(root.path(), "archive.zip").unwrap();
+        let mut output = Output::create(&directory(root.path()).unwrap(), "archive.zip").unwrap();
         output.write(b"payload").unwrap();
         let path = output.publish(7).unwrap().path;
         assert_eq!(path.file_name().unwrap(), "archive (1).zip");
@@ -232,5 +236,17 @@ mod tests {
             b"keep me"
         );
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn rejects_paths_that_no_longer_resolve_to_the_stored_root() {
+        let root = tempfile::tempdir().unwrap();
+        let root = directory(root.path()).unwrap();
+        let nested = root.join("nested");
+        fs::create_dir(&nested).unwrap();
+        let alias = nested.join("..");
+        assert_eq!(verify_directory(&alias), Err(Fault::DIRECTORY_CHANGED));
+        assert!(Output::create(&alias, "archive.zip").is_err());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
     }
 }

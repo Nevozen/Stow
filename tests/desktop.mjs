@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { createServer as httpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -38,8 +38,8 @@ async function startDesktop(directory) {
     env: {
       ...process.env,
       STOW_TEST_DATA_DIR: join(directory, 'library'),
-      WEBVIEW2_USER_DATA_FOLDER: profile,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port}`,
+      STOW_TEST_WEBVIEW_DIR: profile,
+      STOW_TEST_DEVTOOLS_PORT: String(port),
     },
     stdio: 'inherit',
   })
@@ -280,8 +280,15 @@ test('direct transfers write and resume real bytes, reject web pages and never r
   const directory = await mkdtemp(join(tmpdir(), 'stow-transfers-'))
   const payload = globalThis.Buffer.from(Uint8Array.from({ length: 512 * 1024 }, (_, index) => index % 251))
   const requests = []
+  let finishUnknown
   const server = httpServer((request, response) => {
     requests.push({ path: request.url, range: request.headers.range })
+    if (request.url === '/unknown.bin') {
+      response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Transfer-Encoding': 'chunked' })
+      response.write(payload.subarray(0, 8192))
+      finishUnknown = () => response.end(payload.subarray(8192))
+      return
+    }
     if (request.url === '/page') {
       response.writeHead(200, { 'Content-Type': 'application/octet-stream' })
       response.end('<!doctype HTML><html><body>Please sign in</body></html>')
@@ -344,6 +351,7 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     assert.deepEqual(requests.map(({ path }) => path), ['/direct.zip'])
     await click(app, 'Completed')
     await textAppears(app, '.transfer-row', 'report (1).zip')
+    await screenshot(app, 'completed')
     await click(app, 'Open file')
     await textAppears(app, 'dialog[open]', 'Only open files you trust')
     await click(app, 'Cancel')
@@ -359,6 +367,7 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     assert.equal((await call('start_item', { itemId: slow.id, intent: 'start' })).started, 0)
     await click(app, 'Downloads')
     await waitFor(() => app.evaluate('document.querySelector("progress[aria-label=\'Progress for Slow\']")?.value > 0'), 'real progress')
+    await screenshot(app, 'downloads')
     await click(app, 'Actions for Slow')
     await click(app, 'Pause')
     const paused = await job(slow.id, (entry) => entry.state === 'paused')
@@ -380,13 +389,32 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     await start(missing)
     assert.equal((await job(page.id, (entry) => entry.state === 'requires_browser')).filename, null)
     assert.match((await job(missing.id, (entry) => entry.state === 'failed')).message, /could not find/)
+
+    const unknown = await add('/unknown.bin', 'Unknown length')
+    await start(unknown)
+    const streaming = await job(unknown.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
+    assert.equal(streaming.totalBytes, null)
+    assert.equal(streaming.canPause, false)
+    finishUnknown()
+    const actual = await job(unknown.id, (entry) => entry.state === 'completed')
+    assert.equal(actual.totalBytes, payload.length)
+    assert.deepEqual(await readFile(join(dest, actual.filename)), payload)
+
+    await call('update_concurrency', { value: 1 })
     await start(canceled)
     const canceling = await job(canceled.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
+    await start(interrupted)
+    await job(interrupted.id, (entry) => entry.state === 'queued')
+    const ineligible = await call('preview_batch', { batchId: batch.id, ids: [direct.id, canceled.id, interrupted.id] })
+    assert.deepEqual(ineligible.ids, [])
+    assert.equal(ineligible.skipped, 3)
+    assert.ok(requests.every(({ path }) => path !== '/interrupt.zip'))
     await call('cancel_job', { id: canceling.id })
     assert.equal((await job(canceled.id, (entry) => entry.state === 'canceled')).filename, null)
-
-    await start(interrupted)
-    await job(interrupted.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
+    const retryable = await call('preview_batch', { batchId: batch.id, ids: [canceled.id] })
+    assert.equal(retryable.knownBytes, payload.length)
+    assert.equal(retryable.unknownCount, 0)
+    const stopping = await job(interrupted.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
     app.requestClose()
     await textAppears(app, 'dialog[open] h2', 'Stop downloads and exit?')
     await click(app, 'Keep Stow open')
@@ -394,12 +422,22 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     app.requestClose()
     await click(app, 'Stop and exit', true)
     await app.waitForExit()
+    assert.ok((await readdir(dest)).every((name) => !name.endsWith('.part')))
     const count = requests.length
     app = await startDesktop(directory)
     await job(interrupted.id, (entry) => entry.state === 'interrupted')
     await delay(700)
     assert.equal(requests.length, count)
-    assert.equal((await call('batch_detail', { id: batch.id })).batch.completedCount, 2)
+    assert.equal((await call('batch_detail', { id: batch.id })).batch.completedCount, 3)
+    await click(app, 'Downloads')
+    await click(app, 'Actions for Interrupt')
+    await click(app, 'Retry download')
+    const retry = await job(interrupted.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
+    assert.notEqual(retry.id, stopping.id)
+    assert.equal(requests.length, count + 1)
+    assert.equal((await call('list_jobs')).find(({ id }) => id === stopping.id).state, 'interrupted')
+    await call('cancel_job', { id: retry.id })
+    await job(interrupted.id, (entry) => entry.id === retry.id && entry.state === 'canceled')
     await call('rename_link', { id: direct.id, label: 'Renamed direct link' })
     await call('remove_link', { id: direct.id })
     assert.deepEqual(await readFile(join(dest, completed.filename)), payload)
