@@ -10,7 +10,7 @@ export default defineConfig([
   {
     files: ['browser-extension/**/*.js'],
     languageOptions: {
-      globals: { chrome: 'readonly', URL: 'readonly' },
+      globals: { chrome: 'readonly', document: 'readonly', URL: 'readonly' },
     },
   },
   {

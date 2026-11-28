@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { follow } from '../browser-extension/handoff.js'
+import { connectionStatus, follow } from '../browser-extension/handoff.js'
 
 const task = {
   id: 13, state: 'in_progress', danger: 'safe', paused: false, incognito: false,
@@ -49,6 +49,16 @@ test('an ordinary browser download is not read or paused when Stow is not armed'
   const { api, trace } = mock(() => 'leave')
   await follow(api, task.id, async () => {})
   assert.deepEqual(trace, [{ type: 'probe' }, 'disconnect'])
+})
+
+test('checking the connection sends no download metadata and does not read or pause downloads', async () => {
+  for (const [reply, expected] of [
+    ['ready', 'ready'], ['watching', 'watching'], ['busy', 'busy'], ['leave', 'unavailable'],
+  ]) {
+    const { api, trace } = mock(() => reply)
+    assert.equal(await connectionStatus(api), expected)
+    assert.deepEqual(trace, [{ type: 'status' }, 'disconnect'])
+  }
 })
 
 test('Chrome is paused before the offer, then resumed and tracked only after confirmation', async () => {
