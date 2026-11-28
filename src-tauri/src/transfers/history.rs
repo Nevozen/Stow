@@ -17,7 +17,7 @@ use super::{
 };
 
 const COLUMNS: &str = "id, item_id, label, host, state, directory, filename, downloaded_bytes,
-    total_bytes, error_message, created_at, finished_at";
+    total_bytes, error_message, created_at, finished_at, source";
 const ACTIVE: &str = "'queued', 'downloading', 'paused'";
 
 preference!(JobState {
@@ -30,6 +30,8 @@ preference!(JobState {
     Interrupted => "interrupted",
     RequiresBrowser => "requires_browser",
 });
+
+preference!(Source { Http => "http", Browser => "browser" });
 
 impl JobState {
     pub fn is_active(self) -> bool {
@@ -66,6 +68,7 @@ pub struct Job {
     pub label: String,
     pub host: String,
     pub state: JobState,
+    pub source: Source,
     #[serde(skip)]
     pub directory: PathBuf,
     pub filename: Option<String>,
@@ -112,6 +115,8 @@ pub struct Preview {
 pub struct Enqueued {
     pub started: usize,
     pub skipped: usize,
+    #[serde(rename = "jobId")]
+    pub job_id: Option<String>,
 }
 
 pub struct End<'a> {
@@ -126,8 +131,9 @@ impl Library {
         self.write(|tx| {
             tx.execute(
                 &format!("UPDATE download_jobs SET state = 'interrupted', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                    error_code = ?1, error_message = ?2 WHERE state IN ({ACTIVE})"),
-                params![Fault::INTERRUPTED.code, Fault::INTERRUPTED.message],
+                    error_code = CASE source WHEN 'browser' THEN ?3 ELSE ?1 END,
+                    error_message = CASE source WHEN 'browser' THEN ?4 ELSE ?2 END WHERE state IN ({ACTIVE})"),
+                params![Fault::INTERRUPTED.code, Fault::INTERRUPTED.message, Fault::BROWSER_LOST.code, Fault::BROWSER_LOST.message],
             )?;
             Ok(())
         })
@@ -226,14 +232,19 @@ impl Library {
             .and_then(|file| file.path.file_name())
             .and_then(|name| name.to_str());
         let final_size = end.file.map(|file| file.bytes).or(end.progress.total);
+        let directory = end
+            .file
+            .and_then(|file| file.path.parent())
+            .and_then(Path::to_str);
         self.write(|tx| {
             let changed = tx.execute(
                 "UPDATE download_jobs SET state = ?3, downloaded_bytes = ?4, total_bytes = ?5, filename = ?6,
                     error_code = ?7, error_message = ?8,
-                    finished_at = CASE WHEN ?9 = 0 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END
+                    finished_at = CASE WHEN ?9 = 0 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END,
+                    directory = coalesce(?10, directory)
                  WHERE id = ?1 AND state = ?2",
                 params![id, before, end.state, end.progress.downloaded as i64, final_size.map(|size| size as i64), filename,
-                    end.fault.map(|fault| fault.code), end.fault.map(|fault| fault.message), end.state.is_active()],
+                    end.fault.map(|fault| fault.code), end.fault.map(|fault| fault.message), end.state.is_active(), directory],
             )?;
             if changed != 1 { return Err(Fault::JOB_STATE) }
             if let Some(size) = final_size {
@@ -241,6 +252,24 @@ impl Library {
                     WHERE id = (SELECT item_id FROM download_jobs WHERE id = ?1)", params![id, size as i64])?;
             }
             Ok(())
+        })
+    }
+
+    pub fn begin_browser_job(
+        &self,
+        id: &str,
+        item_id: &str,
+        host: &str,
+        progress: Progress,
+    ) -> Result<()> {
+        self.write(|tx| {
+            Self::assert_no_active_job(tx, item_id, false)?;
+            let added = tx.execute(
+                "INSERT INTO download_jobs (id, item_id, label, host, state, directory, source, downloaded_bytes, total_bytes)
+                 SELECT ?1, id, display_label, ?3, 'downloading', '', 'browser', ?4, ?5 FROM items WHERE id = ?2",
+                params![id, item_id, host, progress.downloaded as i64, progress.total.map(|value| value as i64)],
+            )?;
+            if added == 1 { Ok(()) } else { Err(Fault::NOT_FOUND) }
         })
     }
 
@@ -300,6 +329,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         message: row.get(9)?,
         created_at: row.get(10)?,
         finished_at: row.get(11)?,
+        source: row.get(12)?,
         can_pause: false,
         missing: false,
     })

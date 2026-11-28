@@ -27,6 +27,8 @@ fn main() {
         "update_concurrency",
         "open_downloaded_file",
         "reveal_downloaded_file",
+        "continue_browser_download",
+        "decide_browser_download",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("could not prepare Stow's desktop resources");

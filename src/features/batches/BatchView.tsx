@@ -10,6 +10,7 @@ import { changeSelection } from '../../lib/selection.ts'
 import { itemJobs, nonterminal, stateLabel, transfers } from '../../lib/transfers.ts'
 import type { Intent, Job, Preview } from '../../lib/transfers.ts'
 import { useLoad } from '../../lib/useLoad.ts'
+import { BrowserFallback } from '../downloads/BrowserHandoff.tsx'
 import { AddLink, RenameLink } from './LinkDialogs.tsx'
 import { BulkPaste } from './BulkPaste.tsx'
 
@@ -52,6 +53,8 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [savingLayout, setSavingLayout] = useState(false)
+  const [watchJob, setWatchJob] = useState<string | null>(null)
+  const [browserItem, setBrowserItem] = useState<Item>()
   const term = search.trim().toLowerCase()
   const visible = items.filter((item) => item.displayLabel.toLowerCase().includes(term) || item.host.toLowerCase().includes(term))
   const visibleIds = visible.map(({ id }) => id)
@@ -60,6 +63,8 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
   const positions = new Map(items.map((item, index) => [item.id, index]))
   const { latest, completed } = itemJobs(jobs)
   const completeCount = items.filter(({ id }) => completed.has(id)).length
+  const browserJob = jobs.find((job) => job.id === watchJob && job.state === 'requires_browser')
+  const fallbackItem = browserItem ?? items.find(({ id }) => id === browserJob?.itemId)
 
   async function perform(action: () => Promise<void>, message = '') {
     setError('')
@@ -74,6 +79,7 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
 
   async function start(item: Item, intent: Intent) {
     const result = await transfers.start(item.id, intent)
+    setWatchJob(result.jobId)
     await refreshJobs()
     setNotice(result.started ? 'Download requested.' : 'This link is not eligible for that action.')
   }
@@ -88,13 +94,16 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
 
   function transferActions(item: Item, job?: Job): Action[] {
     if (!job || !nonterminal(job)) {
+      if (job?.state === 'requires_browser' || (job?.source === 'browser' && job.state !== 'completed')) {
+        return [{ label: 'Download via browser', run: () => setBrowserItem(item) }]
+      }
       if (completed.has(item.id)) return [{ label: 'Download again', run: () => void perform(() => start(item, 'redownload')) }]
       if (job?.state === 'interrupted' || job?.state === 'failed') return [{ label: 'Retry download', run: () => void perform(() => start(item, 'retry')) }]
       return []
     }
     return [
       ...(job.canPause ? [{ label: 'Pause', run: () => void perform(async () => { await transfers.pause(job.id); await refreshJobs() }) }] : []),
-      ...(job.state === 'paused' ? [{ label: 'Resume', run: () => void perform(async () => { await transfers.resume(job.id); await refreshJobs() }) }] : []),
+      ...(job.state === 'paused' && job.source === 'http' ? [{ label: 'Resume', run: () => void perform(async () => { await transfers.resume(job.id); await refreshJobs() }) }] : []),
       { label: 'Cancel download', danger: true, run: () => setModal({ cancel: job }) },
     ]
   }
@@ -226,6 +235,9 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
           await reload()
           setNotice(`${counted(added, 'link')} saved${skipped ? `; ${skipped} skipped` : ''}.`)
         }} />}
+      {!modal && fallbackItem && <BrowserFallback itemId={fallbackItem.id} label={fallbackItem.displayLabel}
+        onOpen={() => setNotice('Waiting for a matching Chrome or Edge download.')}
+        onClose={() => { setWatchJob(null); setBrowserItem(undefined) }} />}
       {modal === 'delete' && <Confirm title="Delete batch?" action="Delete batch" danger onClose={() => setModal(undefined)}
         onConfirm={async () => { await library.deleteBatch(batch.id, true); onBack() }}>
         <p>This removes <strong>{batch.name}</strong> and its {counted(batch.itemCount, 'saved link')} from Stow. It does not delete downloaded files.</p>

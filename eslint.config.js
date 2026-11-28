@@ -8,6 +8,12 @@ export default defineConfig([
   js.configs.recommended,
   tseslint.configs.recommended,
   {
+    files: ['browser-extension/**/*.js'],
+    languageOptions: {
+      globals: { chrome: 'readonly', URL: 'readonly' },
+    },
+  },
+  {
     files: ['tests/**/*.mjs'],
     languageOptions: {
       globals: { AbortSignal: 'readonly', WebSocket: 'readonly' },

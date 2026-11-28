@@ -13,6 +13,8 @@ in batches and choosing what to download later. It opens directly to Batches.
   losing selection. Copy the original link or open it in your default browser.
 - See live transfers in Downloads and successful attempts in Completed. Open
   or reveal a completed file explicitly. A missing file does not erase history.
+- Optionally hand off a Chrome or Edge download to Stow after confirming it on
+  the website. Stow shows its own confirmation, progress, and batch history.
 - Persist batches, links, order, transfer history, and settings in local SQLite.
 
 Saving links does not contact the host or start any transfer. Use Download on
@@ -24,10 +26,10 @@ Direct HTTP/HTTPS transfers use the Windows Downloads folder by default.
 Settings can choose another existing folder and a concurrency limit of 1–5
 (default: 2). Changes to the folder apply to newly queued attempts. File names
 are sanitized and collisions get a new name. Known share pages and detected HTML
-responses are not saved as files; explicitly open them in a browser or copy
-their original link. Stow doesn't use browser cookies, resolve provider links
-or track downloads you start there. The engine makes direct connections
-without system proxy settings and does not decode compressed HTTP responses.
+responses are not saved as files. Use the optional browser handoff or open the
+original link in the browser without tracking it. The direct engine makes
+connections without system proxy settings and does not decode compressed HTTP
+responses.
 
 Pause is available in the same session when the server supplies a known length,
 byte ranges, and a strong ETag. If the server cannot confirm the same file on
@@ -37,6 +39,47 @@ stay or stop and exit. Stow cleans up its partial files on cancellation or norma
 exit. A hard process termination can leave `.stow-*.part` files in the
 destination. The next launch records interrupted attempts without touching those
 files or recontacting the host; retry is explicit.
+
+## Track a Chrome or Edge download
+
+Browser handoff is optional and Windows-only. It needs this repo's unpacked
+companion; nothing is installed into your browser by Stow or its installer.
+
+1. Build the current app and keep it open. From PowerShell in the repo, register
+   the exact executable you are running. For a regular debug build:
+
+   ```powershell
+   npm run tauri build -- --debug --no-bundle --ci
+   .\scripts\Register-StowBrowser.ps1 -StowExe .\src-tauri\target\debug\stow.exe
+   ```
+
+   Use `-Browser Chrome` or `-Browser Edge` to register only one browser.
+   Registration is per Windows user. Run it again if the executable moves.
+2. In `chrome://extensions` or `edge://extensions`, turn on Developer mode,
+   choose **Load unpacked**, and select this repo's `browser-extension` folder.
+   Use the configured Chrome or Edge profile as your default browser for handoff.
+3. In Stow, use **Download now** on a saved URL that needs the browser, then
+   **Continue in browser**. You can also use **Download via browser** in the
+   link's actions after a browser-required attempt. In Chrome or Edge sign in
+   or confirm the download if the site asks. When the browser offers the
+   matching file, choose **Download** in Stow. A file that already finished
+   instead offers **Add to history**. **Keep in browser** leaves it untracked.
+
+Only the next matching HTTP(S) download is eligible, for three minutes after
+you choose **Continue in browser**. Stow does not import browsing history,
+send cookies, or bypass access controls, download warnings, or provider
+confirmations. The browser remains the transfer engine and uses its own local
+download folder. Browser bytes may start arriving before the companion can
+pause the transfer. Pause/resume for an approved handoff stays in the browser;
+Stow can request cancellation. If the companion or Stow disconnects, check
+the browser's Downloads: an approved browser transfer may keep running, but
+Stow marks its own attempt interrupted and does not start it again.
+
+Without the companion, **Continue in browser** simply opens the page. An
+ordinary browser download, a private-window download, or a transfer that the
+browser cannot hand off remains outside Stow. To disable integration, remove
+the extension from Chrome or Edge; the unprivileged native registration is
+only used by the companion.
 
 ## Develop on Windows
 
@@ -70,9 +113,14 @@ npm run tauri build -- --no-bundle --ci
 To smoke-test the native WebView2 app locally, run
 `npm run tauri build -- --debug --no-bundle --ci` followed by
 `npm run test:desktop`. The tests start and stop their own process, temporary
-library, and WebView2 profiles. They use only local HTTP fixtures and do not
-open external apps. Run them in an interactive Windows desktop session. Set
+library, and WebView2 profiles. They use local HTTP fixtures and exercise
+native messaging without installing anything in the browser. Run them in an
+interactive Windows desktop session. Set
 `STOW_CAPTURE_SCREENSHOTS=1` to capture test fixtures in `test-results/`.
+Set `STOW_TEST_EDGE` to the full path to `msedge.exe` to also run the real
+browser test. That test uses a fresh Edge profile, a temporary test-only
+native messaging registration, and a local attachment that requires a browser
+session. It does not use or modify your normal browser profile.
 
 Run `npm run tauri build -- --ci` to build the unsigned Windows NSIS installer
 under `src-tauri/target/release/bundle/nsis/`. Windows CI runs the desktop smoke

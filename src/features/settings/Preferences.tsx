@@ -37,7 +37,7 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
           </div>
         </div>
         <div className="settings-row">
-          <div><label htmlFor="concurrency">Simultaneous downloads</label><p>Queue links when the limit is reached.</p></div>
+          <div><label htmlFor="concurrency">Simultaneous direct downloads</label><p>Browser handoffs use the browser&apos;s download settings.</p></div>
           <select id="concurrency" value={settings.concurrency} disabled={busy} onChange={(event) => {
             const value = Number(event.target.value)
             void update(() => onConcurrency(value))
@@ -45,6 +45,10 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
             {[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}</option>)}
           </select>
         </div>
+      </section>
+      <section className="settings-section" aria-labelledby="browser-heading">
+        <h2 id="browser-heading">Browser handoff</h2>
+        <p className="muted">To track a download from a site that needs a browser, install the optional Stow companion for Chrome or Edge. See the setup steps in the README.</p>
       </section>
       <section className="settings-section" aria-labelledby="appearance-heading">
         <h2 id="appearance-heading">Appearance</h2>

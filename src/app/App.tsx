@@ -5,11 +5,13 @@ import { useEffect, useRef, useState } from 'react'
 import { Confirm } from '../components/Confirm.tsx'
 import { BatchView } from '../features/batches/BatchView.tsx'
 import { Overview } from '../features/batches/Overview.tsx'
+import { BrowserOffer } from '../features/downloads/BrowserHandoff.tsx'
 import { TransferPages } from '../features/downloads/TransferPages.tsx'
 import { Preferences } from '../features/settings/Preferences.tsx'
 import { library } from '../lib/library.ts'
 import type { Settings } from '../lib/models.ts'
 import { nonterminal, transfers } from '../lib/transfers.ts'
+import type { BrowserPrompt } from '../lib/transfers.ts'
 import { useLoad } from '../lib/useLoad.ts'
 
 type Page = { type: 'overview' | 'settings' | 'downloads' | 'completed' } | { type: 'batch'; id: string; rename: boolean }
@@ -20,6 +22,7 @@ export function App() {
   const { data: settings, error, reload, setData: setSettings } = useLoad(library.settings)
   const { data: jobs, error: transferError, reload: refreshJobs } = useLoad(transfers.jobs)
   const [exitRequested, setExitRequested] = useState(false)
+  const [browserOffer, setBrowserOffer] = useState<BrowserPrompt>()
   const active = jobs?.some(nonterminal) ?? false
   const completions = jobs?.filter((job) => job.state === 'completed').length ?? 0
   const pane = useRef<HTMLElement>(null)
@@ -46,6 +49,17 @@ export function App() {
     const close = listen('stow-close-requested', () => setExitRequested(true)).catch(() => undefined)
     return () => { void close.then((unlisten) => unlisten?.()) }
   }, [])
+
+  useEffect(() => {
+    const prompt = listen<BrowserPrompt>('stow-browser-prompt', ({ payload }) => setBrowserOffer(payload)).catch(() => undefined)
+    const dismissed = listen<string>('stow-browser-dismissed', ({ payload }) => {
+      setBrowserOffer((offer) => offer?.id === payload ? undefined : offer)
+      void refreshJobs()
+    }).catch(() => undefined)
+    return () => {
+      for (const subscription of [prompt, dismissed]) void subscription.then((unlisten) => unlisten?.())
+    }
+  }, [refreshJobs])
 
   function go(to: Page) {
     pane.current?.scrollTo(0, 0)
@@ -100,6 +114,9 @@ export function App() {
           <Overview completions={completions} open={(id, rename = false) => go({ type: 'batch', id, rename })} />
         )}
       </main>
+      {browserOffer && !exitRequested && <BrowserOffer key={browserOffer.id} offer={browserOffer}
+        onClose={() => setBrowserOffer(undefined)}
+        onTrack={async () => { go({ type: 'downloads' }); await refreshJobs() }} />}
       {exitRequested && <Confirm title="Stop downloads and exit?" action="Stop and exit" dismiss="Keep Stow open" danger
         onClose={() => setExitRequested(false)} onConfirm={transfers.stopAndExit}>
         <p>Queued, downloading, and paused transfers will stop. Your links and history stay saved. Retry interrupted downloads when you reopen Stow.</p>

@@ -3,6 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager, State};
 
 use crate::{
+    browser::BrowserState,
     fault::{Fault, Result},
     transfers::{Enqueued, Intent, Job, Preview, Transfers},
 };
@@ -25,11 +26,21 @@ pub fn default_directory(app: &tauri::App) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-pub async fn list_jobs(state: State<'_, TransferState>) -> Result<Vec<Job>> {
+pub async fn list_jobs(
+    state: State<'_, TransferState>,
+    browser: State<'_, BrowserState>,
+) -> Result<Vec<Job>> {
     let transfers = Arc::clone(state.get()?);
-    tauri::async_runtime::spawn_blocking(move || transfers.jobs())
-        .await
-        .map_err(|_| Fault::ENGINE)?
+    let browser = browser.0.as_ref().ok().cloned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut jobs = transfers.jobs()?;
+        if let Some(browser) = browser {
+            browser.update_jobs(&mut jobs);
+        }
+        Ok(jobs)
+    })
+    .await
+    .map_err(|_| Fault::ENGINE)?
 }
 
 #[tauri::command]
@@ -70,12 +81,28 @@ pub fn resume_job(state: State<'_, TransferState>, id: String) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn cancel_job(state: State<'_, TransferState>, id: String) -> Result<()> {
+pub fn cancel_job(
+    state: State<'_, TransferState>,
+    browser: State<'_, BrowserState>,
+    id: String,
+) -> Result<()> {
+    if let Ok(browser) = &browser.0
+        && browser.cancel(&id)?
+    {
+        return Ok(());
+    }
     state.get()?.cancel(&id)
 }
 
 #[tauri::command]
-pub async fn stop_and_exit(app: AppHandle, state: State<'_, TransferState>) -> Result<()> {
+pub async fn stop_and_exit(
+    app: AppHandle,
+    state: State<'_, TransferState>,
+    browser: State<'_, BrowserState>,
+) -> Result<()> {
+    if let Ok(browser) = &browser.0 {
+        browser.shutdown().await?;
+    }
     let transfers = state.get()?.clone();
     transfers.shutdown().await?;
     app.exit(0);

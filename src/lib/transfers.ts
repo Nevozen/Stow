@@ -9,6 +9,7 @@ export interface Job {
   label: string
   host: string
   state: JobState
+  source: 'http' | 'browser'
   filename: string | null
   downloadedBytes: number
   totalBytes: number | null
@@ -29,6 +30,16 @@ export interface Preview {
 interface Enqueued {
   started: number
   skipped: number
+  jobId: string | null
+}
+
+export interface BrowserPrompt {
+  id: string
+  label: string
+  host: string
+  filename: string
+  totalBytes: number | null
+  finished: boolean
 }
 
 export const transfers = {
@@ -42,6 +53,8 @@ export const transfers = {
   stopAndExit: () => invoke<void>('stop_and_exit'),
   openFile: (id: string) => invoke<void>('open_downloaded_file', { id }),
   reveal: (id: string) => invoke<void>('reveal_downloaded_file', { id }),
+  continueInBrowser: (itemId: string) => invoke<void>('continue_browser_download', { itemId }),
+  decideBrowser: (id: string, accept: boolean) => invoke<void>('decide_browser_download', { id, accept }),
 }
 
 export const stateLabel: Record<JobState, string> = {
