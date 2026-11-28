@@ -414,15 +414,14 @@ test('browser handoff asks in Stow, tracks real bytes, and keeps the file in its
   }
 })
 
-test('Edge shows the companion connection state and hands an authenticated attachment to Stow once', {
-  skip: !process.env.STOW_TEST_EDGE,
-}, async () => {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), 'stow-edge-')))
+async function browserHandoffFixture(name, registry, exe) {
+  const browserTag = name.toLowerCase()
+  const directory = await realpath(await mkdtemp(join(tmpdir(), `stow-${browserTag}-`)))
   const profile = join(directory, 'profile')
   const extension = join(directory, 'extension')
   const downloads = join(directory, 'downloads')
   const host = `com.nevozen.stow.test_${randomUUID().replaceAll('-', '')}`
-  const keyName = `HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\${host}`
+  const keyName = `HKCU\\Software\\${registry}\\NativeMessagingHosts\\${host}`
   const hostManifest = join(directory, 'host.json')
   const extensionId = 'emlcbknngipddjejmjecjlnfmihoekga'
   const filename = 'authorized-fixture.bin'
@@ -431,15 +430,22 @@ test('Edge shows the companion connection state and hands an authenticated attac
   let requests = 0
   let attachment
   let app
-  let edge
+  let browser
   let page
   let popup
 
   const server = httpServer((request, response) => {
-    if (request.url !== '/file') {
+    if (request.url === '/confirm') {
       response.setHeader('Set-Cookie', 'fixture=authorized; HttpOnly; SameSite=Lax; Path=/')
       response.writeHead(200, { 'Content-Type': 'text/html' })
-      response.end('<!doctype html><a href="/file">Confirm download</a>')
+      response.end(`<!doctype html><form action="/file">
+        <input type="hidden" name="confirmed" value="yes">
+        <button type="submit">Tetap download</button>
+      </form>`)
+      return
+    }
+    if (request.url !== '/file?confirmed=yes') {
+      response.writeHead(404).end()
       return
     }
     requests += 1
@@ -481,7 +487,7 @@ test('Edge shows the companion connection state and hands an authenticated attac
     app = await startDesktop(directory)
     await textAppears(app, 'h2', 'No batches yet')
     await click(app, 'New batch')
-    await fill(app, 'input[aria-label="Batch name"]', 'Edge test')
+    await fill(app, 'input[aria-label="Batch name"]', `${name} test`)
     await key(app, 'Enter', 13)
     await click(app, 'Add link')
     await fill(app, 'dialog[open] input[placeholder="https://example.com/file.zip"]', site)
@@ -489,16 +495,16 @@ test('Edge shows the companion connection state and hands an authenticated attac
     await textAppears(app, 'dialog[open] h2', 'Continue download in browser?')
     await click(app, 'Continue in browser')
 
-    edge = spawn(process.env.STOW_TEST_EDGE, [`--user-data-dir=${profile}`, `--load-extension=${extension}`,
+    browser = spawn(exe, [`--user-data-dir=${profile}`, `--load-extension=${extension}`,
       '--no-first-run', '--headless=new', '--disable-background-networking', '--remote-debugging-port=0', site], {
       env: { ...process.env, STOW_TEST_DATA_DIR: join(directory, 'library') },
       stdio: 'ignore',
     })
-    let edgeError
-    edge.on('error', (error) => { edgeError = error })
+    let browserError
+    browser.on('error', (error) => { browserError = error })
     const { base, siteTarget } = await waitFor(async () => {
-      if (edgeError) throw edgeError
-      if (edge.exitCode !== null) throw new Error(`Edge exited with ${edge.exitCode}`)
+      if (browserError) throw browserError
+      if (browser.exitCode !== null) throw new Error(`${name} exited with ${browser.exitCode}`)
       try {
         const [port] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n')
         const base = `http://127.0.0.1:${port}`
@@ -509,7 +515,7 @@ test('Edge shows the companion connection state and hands an authenticated attac
       } catch {
         return null
       }
-    }, 'the isolated Edge profile and Stow companion')
+    }, `the isolated ${name} profile and Stow companion`)
     page = await connectDevTools(siteTarget.webSocketDebuggerUrl)
     const popupUrl = `chrome-extension://${extensionId}/popup.html`
     const popupResponse = await globalThis.fetch(`${base}/json/new?${encodeURIComponent(popupUrl)}`, { method: 'PUT' })
@@ -517,25 +523,31 @@ test('Edge shows the companion connection state and hands an authenticated attac
     const popupTarget = await popupResponse.json()
     popup = await connectDevTools(popupTarget.webSocketDebuggerUrl)
     await textAppears(popup, '#state', 'Waiting for a download')
+      .catch(async (error) => {
+        const result = await popup.evaluate(`chrome.runtime.sendNativeMessage(${JSON.stringify(host)}, {type: "status"})
+          .catch((error) => error.message)`)
+        throw new Error(`${error.message} (${name} host: ${result})`, { cause: error })
+      })
     if (process.env.STOW_CAPTURE_SCREENSHOTS) {
       await popup.send('Emulation.setDeviceMetricsOverride', { width: 288, height: 200, deviceScaleFactor: 1, mobile: false })
-      await screenshot(popup, 'browser-connection')
+      await screenshot(popup, `browser-connection-${browserTag}`)
     }
+    assert.equal(requests, 0)
     await page.send('Runtime.evaluate', {
-      expression: 'document.querySelector("a").click()', userGesture: true,
+      expression: 'document.querySelector("button").click()', userGesture: true,
     })
     await textAppears(app, 'dialog[open] h2', 'Download in Stow?')
     assert.equal(requests, 1)
     await click(popup, 'Check again')
     await textAppears(popup, '#state', 'Handoff in progress')
-    await screenshot(app, 'browser-handoff-edge')
+    await screenshot(app, `browser-handoff-${browserTag}`)
     await click(app, 'Download')
     attachment.write(payload.subarray(128 * 1024, 384 * 1024))
-    await waitFor(() => app.evaluate('document.querySelector("progress")?.value > 0'), 'real Edge bytes in Stow')
+    await waitFor(() => app.evaluate('document.querySelector("progress")?.value > 0'), `real ${name} bytes in Stow`)
       .catch(async (error) => {
         const browserState = await popup.evaluate(`chrome.downloads.search({}).then((items) => items.map(
           ({ state, paused, danger, bytesReceived, error }) => ({ state, paused, danger, bytesReceived, error })))`)
-        throw new Error(`${error.message} (Edge: ${JSON.stringify(browserState)})`, { cause: error })
+        throw new Error(`${error.message} (${name}: ${JSON.stringify(browserState)})`, { cause: error })
       })
     attachment.end(payload.subarray(384 * 1024))
     await click(app, 'Completed')
@@ -551,9 +563,9 @@ test('Edge shows the companion connection state and hands an authenticated attac
   } finally {
     popup?.disconnect()
     page?.disconnect()
-    if (edge?.pid && edge.exitCode === null && edge.signalCode === null) {
-      const exited = once(edge, 'exit')
-      edge.kill()
+    if (browser?.pid && browser.exitCode === null && browser.signalCode === null) {
+      const exited = once(browser, 'exit')
+      browser.kill()
       await exited
     }
     if (registered) execFileSync('reg.exe', ['delete', keyName, '/f'])
@@ -562,7 +574,15 @@ test('Edge shows the companion connection state and hands an authenticated attac
     await new Promise((resolve) => server.close(resolve))
     await rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 })
   }
-})
+}
+
+for (const [name, registry, exe] of [
+  ['Edge', 'Microsoft\\Edge', process.env.STOW_TEST_EDGE],
+  ['Brave', 'Chromium', process.env.STOW_TEST_BRAVE],
+]) {
+  test(`${name} hands a site-confirmed attachment to Stow and saves it once`, { skip: !exe },
+    () => browserHandoffFixture(name, registry, exe))
+}
 
 test('direct transfers write and resume real bytes, reject web pages and never restart silently', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'stow-transfers-'))

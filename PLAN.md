@@ -121,6 +121,7 @@ Execute incrementally in order. Each milestone should be a working, independentl
 
 - Post-MVP Windows browser handoff [x]: one matching Chrome/Edge download after explicit continuation of a saved link. Optional unpacked extension, native messaging over an owner-only local pipe, approval in Stow, actual browser progress and verified completion in the original batch. No reading browser cookies or opening a network listener. Verified on Windows x64 with real Edge against a local session-protected attachment: one file request, Stow confirmation and progress, correct bytes on disk, and a Completed entry. The native WebView2 suite also verifies matching, persistence after restart, and direct-transfer regression coverage.
 - Companion connection check [x]: read-only toolbar status distinguishes connected, waiting, busy, and unavailable without inspecting browser downloads. All four states were verified in an isolated Edge profile against the Windows app, alongside the authenticated download fixture.
+- Brave on Windows [x]: register the same companion through Chromium's native host lookup. Verified in isolated Brave and Edge profiles: submitting a local site confirmation form opens Stow's prompt and tracks a session-protected attachment to Completed after one file request.
 - Opt-in size resolution, data-budget planning, scheduling, authorized provider integrations, clipboard integration, and additional OS verification remain out of scope.
 
 ## 7. Validation matrix

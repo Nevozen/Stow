@@ -13,8 +13,8 @@ in batches and choosing what to download later. It opens directly to Batches.
   losing selection. Copy the original link or open it in your default browser.
 - See live transfers in Downloads and successful attempts in Completed. Open
   or reveal a completed file explicitly. A missing file does not erase history.
-- Optionally hand off a Chrome or Edge download to Stow after confirming it on
-  the website. Stow shows its own confirmation, progress, and batch history.
+- Optionally hand off a Chrome, Edge, or Brave download to Stow after confirming
+  it on the website. Stow shows its own confirmation, progress, and batch history.
 - Persist batches, links, order, transfer history, and settings in local SQLite.
 
 Saving links does not contact the host or start any transfer. Use Download on
@@ -40,7 +40,7 @@ exit. A hard process termination can leave `.stow-*.part` files in the
 destination. The next launch records interrupted attempts without touching those
 files or recontacting the host; retry is explicit.
 
-## Track a Chrome or Edge download
+## Track a browser download
 
 Browser handoff is optional and Windows-only. It needs this repo's unpacked
 companion; nothing is installed into your browser by Stow or its installer.
@@ -50,26 +50,32 @@ companion; nothing is installed into your browser by Stow or its installer.
 
    ```powershell
    npm run tauri build -- --debug --no-bundle --ci
-   .\scripts\Register-StowBrowser.ps1 -StowExe .\src-tauri\target\debug\stow.exe
+   .\scripts\Register-StowBrowser.ps1 -StowExe .\src-tauri\target\debug\stow.exe -Browser Brave
    ```
 
-   Use `-Browser Chrome` or `-Browser Edge` to register only one browser.
-   Registration is per Windows user. Run it again if the executable moves.
-2. In `chrome://extensions` or `edge://extensions`, turn on Developer mode,
-   choose **Load unpacked**, and select this repo's `browser-extension` folder.
-   Use the configured Chrome or Edge profile as your default browser for handoff.
+   Use `-Browser Chrome`, `-Browser Edge`, or `-Browser Brave` for the browser
+   you use. Without `-Browser`, the script registers Chrome and Edge only.
+   Registration is per Windows user; Brave uses the Chromium host lookup.
+   Run the script again if the executable moves.
+2. In `chrome://extensions`, `edge://extensions`, or `brave://extensions`, turn
+   on Developer mode, choose **Load unpacked**, and select this repo's
+   `browser-extension` folder. Use the configured browser and profile that
+   Windows opens by default.
 3. In Stow, use **Download now** on a saved URL that needs the browser, then
    **Continue in browser**. You can also use **Download via browser** in the
-   link's actions after a browser-required attempt. In Chrome or Edge sign in
-   or confirm the download if the site asks. When the browser offers the
-   matching file, choose **Download** in Stow. A file that already finished
-   instead offers **Add to history**. **Keep in browser** leaves it untracked.
+   link's actions after a browser-required attempt. In the browser, sign in
+   or confirm the download (for example **Tetap download** on Drive) if the site
+   asks. When the browser offers the matching file, choose **Download** in
+   Stow. A finished file offers **Add to history** instead.
+   **Keep in browser** leaves it untracked.
 
 If the Stow dialog does not appear, open **Stow Browser Handoff** from the
 browser Extensions menu. Its toolbar popup shows whether Stow is connected,
-waiting for a download, handling a handoff, or unavailable. Checking does not
-inspect downloads or change the handoff. Reload the unpacked extension when
-updating, and restart Stow with the matching build.
+waiting for a download, handling a handoff, or unavailable. **Connected** does
+not mean Stow is waiting; choose **Continue in browser** before confirming the
+file. If another download-manager extension takes the download first, Stow has
+no browser transfer to track. When testing Stow, disable that extension in
+the same browser profile. Reload the unpacked Stow extension after updates.
 
 Only the next matching HTTP(S) download is eligible, for three minutes after
 you choose **Continue in browser**. Stow does not import browsing history,
@@ -84,7 +90,7 @@ Stow marks its own attempt interrupted and does not start it again.
 Without the companion, **Continue in browser** simply opens the page. An
 ordinary browser download, a private-window download, or a transfer that the
 browser cannot hand off remains outside Stow. To disable integration, remove
-the extension from Chrome or Edge; the unprivileged native registration is
+the extension from your browser; the unprivileged native registration is
 only used by the companion.
 
 The connection check follows the interaction pattern in the
@@ -128,11 +134,11 @@ library, and WebView2 profiles. They use local HTTP fixtures and exercise
 native messaging without installing anything in the browser. Run them in an
 interactive Windows desktop session. Set
 `STOW_CAPTURE_SCREENSHOTS=1` to capture test fixtures in `test-results/`.
-Set `STOW_TEST_EDGE` to the full path to `msedge.exe` to also run the real
-browser test. That test uses a fresh Edge profile, a temporary test-only
-native messaging registration, and a local attachment that requires a browser
-session. It checks all four companion popup states without using or modifying
-your normal browser profile.
+Set `STOW_TEST_EDGE` to the full path to `msedge.exe` or `STOW_TEST_BRAVE`
+to `brave.exe` to also run the corresponding browser test. Each uses a fresh
+profile, a temporary test-only native messaging registration, and a local
+attachment that requires a browser session and site confirmation. These tests
+check the companion popup and handoff without using your normal browser profile.
 
 Run `npm run tauri build -- --ci` to build the unsigned Windows NSIS installer
 under `src-tauri/target/release/bundle/nsis/`. Windows CI runs the desktop smoke

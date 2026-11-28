@@ -121,7 +121,7 @@ export function TransferPages({ completedPage, jobs, error, refresh }: {
       {!completedPage && <h2>Recent attempts</h2>}{rows(previous)}
     </section>}
     {browser?.itemId && <BrowserFallback itemId={browser.itemId} label={browser.label}
-      onOpen={() => setNotice('Waiting for a matching Chrome or Edge download.')} onClose={() => setBrowser(undefined)} />}
+      onOpen={() => setNotice('Waiting for a matching browser download.')} onClose={() => setBrowser(undefined)} />}
     {confirm && <Confirm
       title={confirm.action === 'open' ? 'Open downloaded file?' : 'Cancel download?'}
       action={confirm.action === 'open' ? 'Open file' : 'Cancel download'} danger={confirm.action === 'cancel'}
