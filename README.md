@@ -12,9 +12,22 @@ in batches and choosing what to download later. It opens directly to Batches.
 - Copy the original link or explicitly open it in your default browser.
 - Persist batches, links, order, theme, and layout in local SQLite.
 
-Saving links does not contact the host or start any transfer. This version is a
-working link library; the download queue and transfer controls are not yet
-available.
+Saving links does not contact the host or start any transfer. Use Download on
+one link, Download now from the add dialog, or confirm Download selected/all.
+Finished links stay in their batches. Stow keeps attempts separate from saved
+links and does not start any transfers on reopen.
+
+Direct HTTP/HTTPS transfers currently use the Windows Downloads folder. File
+names are sanitized and collisions get a new name. Share pages and HTML
+responses are not downloaded as files; explicitly open them in a browser or
+copy their original link. Browser downloads are not tracked in Stow.
+
+Pause is available in the same session when the server supplies a known length,
+byte ranges, and a strong ETag. If it cannot confirm the same file on resume,
+retry starts over. Stow cleans up its partial files on cancellation or normal
+exit. A hard process termination can leave `.stow-*.part` files in the
+destination. The next launch records interrupted attempts without touching
+those files or recontacting the host.
 
 ## Develop on Windows
 

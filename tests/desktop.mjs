@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer as httpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { URL } from 'node:url'
 
-async function waitFor(probe, description) {
-  const deadline = Date.now() + 15_000
+async function waitFor(probe, description, timeout = 15_000) {
+  const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
     const result = await probe()
     if (result) return result
@@ -51,6 +53,7 @@ async function startDesktop(directory) {
   }
 
   try {
+    let diagnosis = 'no DevTools response'
     const targets = await waitFor(async () => {
       if (spawnError) throw spawnError
       if (app.exitCode !== null) throw new Error(`Stow exited with code ${app.exitCode}`)
@@ -59,11 +62,16 @@ async function startDesktop(directory) {
           signal: AbortSignal.timeout(1000),
         })
         const pages = await response.json()
-        return pages.find(({ type, url }) => type === 'page' && url.startsWith('http://tauri.localhost'))
-      } catch {
+        diagnosis = `DevTools targets: ${pages.map(({ type, url }) => `${type} at ${new URL(url).origin}`).join(', ')}`
+        return pages.find(({ type, url, title }) => type === 'page' &&
+          (title === 'Stow' || /^(https?:\/\/tauri\.localhost|tauri:\/\/localhost)(\/|$)/.test(url)))
+      } catch (error) {
+        diagnosis = error.cause?.code ?? error.message
         return null
       }
-    }, 'the Stow WebView2 page')
+    }, 'the Stow WebView2 page', 35_000).catch((error) => {
+      throw new Error(`${error.message} (${diagnosis})`)
+    })
     socket = new WebSocket(targets.webSocketDebuggerUrl)
     await once(socket, 'open')
     let id = 0
@@ -125,7 +133,9 @@ async function fill(app, selector, value) {
 }
 
 async function key(app, key, code) {
-  await app.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code })
+  const text = key === 'Enter' ? '\r' : ''
+  await app.send('Input.dispatchKeyEvent', { type: 'keyDown', key, text, unmodifiedText: text,
+    code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code })
   await app.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code })
 }
 
@@ -225,6 +235,124 @@ test('Windows library saves and reopens links, order, selection layout and appea
     assert.equal(connections, 0)
   } finally {
     await app?.stop()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
+  }
+})
+
+test('direct transfers write and resume real bytes, reject web pages and never restart silently', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'stow-transfers-'))
+  const payload = globalThis.Buffer.from(Uint8Array.from({ length: 512 * 1024 }, (_, index) => index % 251))
+  const requests = []
+  const server = httpServer((request, response) => {
+    requests.push({ path: request.url, range: request.headers.range })
+    if (request.url === '/page') {
+      response.writeHead(200, { 'Content-Type': 'application/octet-stream' })
+      response.end('<!doctype HTML><html><body>Please sign in</body></html>')
+      return
+    }
+    if (request.url === '/missing') {
+      response.writeHead(404).end()
+      return
+    }
+    const offset = Number(request.headers.range?.match(/^bytes=(\d+)-$/)?.[1] ?? 0)
+    const headers = {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': payload.length - offset,
+      'Accept-Ranges': 'bytes',
+      ETag: '"fixture-v1"',
+    }
+    if (offset > 0) {
+      assert.equal(request.headers['if-range'], '"fixture-v1"')
+      headers['Content-Range'] = `bytes ${offset}-${payload.length - 1}/${payload.length}`
+    }
+    if (request.url.startsWith('/direct')) headers['Content-Disposition'] = 'attachment; filename="report.zip"'
+    response.writeHead(offset ? 206 : 200, headers)
+    if (request.url.startsWith('/direct')) {
+      response.end(payload)
+      return
+    }
+    let position = offset
+    const timer = globalThis.setInterval(() => {
+      const end = Math.min(position + 8 * 1024, payload.length)
+      response.write(payload.subarray(position, end))
+      position = end
+      if (position === payload.length) response.end()
+    }, 55)
+    response.once('close', () => globalThis.clearInterval(timer))
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const origin = `http://127.0.0.1:${server.address().port}`
+  const dest = join(directory, 'library', 'downloads')
+  let app
+  const call = (command, args = {}) => app.evaluate(
+    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`,
+  )
+  const job = (itemId, predicate) => waitFor(async () => (await call('list_jobs')).find(
+    (entry) => entry.itemId === itemId && predicate(entry),
+  ), 'transfer state')
+  try {
+    app = await startDesktop(directory)
+    await textAppears(app, 'h2', 'No batches yet')
+    const batch = await call('create_batch')
+    const add = (path, label) => call('add_link', { batchId: batch.id, url: `${origin}${path}`, label, allowDuplicate: false })
+    const [direct, slow, page, missing, canceled, interrupted] = await Promise.all([
+      add('/direct.zip', 'Direct'), add('/slow.zip', 'Slow'), add('/page', 'Landing'),
+      add('/missing', 'Missing'), add('/cancel.zip', 'Cancel'), add('/interrupt.zip', 'Interrupt'),
+    ])
+    assert.equal(requests.length, 0)
+    assert.deepEqual(await call('list_jobs'), [])
+    await writeFile(join(dest, 'report.zip'), 'do not overwrite')
+
+    await app.send('Page.reload')
+    await click(app, 'Batch 1')
+    await click(app, 'Download Direct')
+    const completed = await job(direct.id, (entry) => entry.state === 'completed')
+    assert.equal(completed.filename, 'report (1).zip')
+    assert.deepEqual(await readFile(join(dest, completed.filename)), payload)
+    assert.equal(await readFile(join(dest, 'report.zip'), 'utf8'), 'do not overwrite')
+    assert.deepEqual(requests.map(({ path }) => path), ['/direct.zip'])
+
+    await click(app, 'Select Slow')
+    await click(app, 'Download selected')
+    await textAppears(app, 'dialog', '1 link with unknown size')
+    await click(app, 'Start downloads')
+    const running = await job(slow.id, (entry) => entry.state === 'downloading' && entry.canPause)
+    assert.ok(running.downloadedBytes > 0 && running.downloadedBytes < payload.length)
+    assert.equal((await call('start_item', { itemId: slow.id, intent: 'start' })).started, 0)
+    await call('pause_job', { id: running.id })
+    const paused = await job(slow.id, (entry) => entry.state === 'paused')
+    await call('resume_job', { id: paused.id })
+    const resumed = await job(slow.id, (entry) => entry.state === 'completed')
+    assert.equal(resumed.id, paused.id)
+    assert.deepEqual(await readFile(join(dest, resumed.filename)), payload)
+    assert.ok(requests.some(({ path, range }) => path === '/slow.zip' && range === `bytes=${paused.downloadedBytes}-`))
+
+    const preview = await call('preview_batch', { batchId: batch.id, ids: null })
+    assert.equal(preview.ids.length, 4)
+    assert.equal(preview.skipped, 2)
+    const start = (item) => call('start_item', { itemId: item.id, intent: 'start' })
+    await start(page)
+    await start(missing)
+    assert.equal((await job(page.id, (entry) => entry.state === 'requires_browser')).filename, null)
+    assert.match((await job(missing.id, (entry) => entry.state === 'failed')).message, /could not find/)
+    await start(canceled)
+    const canceling = await job(canceled.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
+    await call('cancel_job', { id: canceling.id })
+    assert.equal((await job(canceled.id, (entry) => entry.state === 'canceled')).filename, null)
+
+    await start(interrupted)
+    await job(interrupted.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
+    await app.stop()
+    const count = requests.length
+    app = await startDesktop(directory)
+    await job(interrupted.id, (entry) => entry.state === 'interrupted')
+    await delay(700)
+    assert.equal(requests.length, count)
+    assert.equal((await call('batch_detail', { id: batch.id })).batch.completedCount, 2)
+  } finally {
+    await app?.stop()
+    server.closeAllConnections()
     await new Promise((resolve) => server.close(resolve))
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
   }

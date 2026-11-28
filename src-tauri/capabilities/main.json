@@ -17,6 +17,16 @@
     "allow-original-url",
     "allow-open-link",
     "allow-get-settings",
-    "allow-update-preferences"
+    "allow-update-preferences",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-list-jobs",
+    "allow-start-item",
+    "allow-preview-batch",
+    "allow-start-batch",
+    "allow-pause-job",
+    "allow-resume-job",
+    "allow-cancel-job",
+    "allow-stop-and-exit"
   ]
 }

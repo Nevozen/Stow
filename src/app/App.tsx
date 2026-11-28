@@ -1,11 +1,14 @@
 import { getVersion } from '@tauri-apps/api/app'
+import { listen } from '@tauri-apps/api/event'
 import { Layers, Settings as SettingsIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { BatchView } from '../features/batches/BatchView.tsx'
+import { Confirm } from '../components/Confirm.tsx'
 import { Overview } from '../features/batches/Overview.tsx'
 import { Preferences } from '../features/settings/Preferences.tsx'
 import { library } from '../lib/library.ts'
 import type { Settings } from '../lib/models.ts'
+import { nonterminal, transfers } from '../lib/transfers.ts'
 import { useLoad } from '../lib/useLoad.ts'
 
 type Page = { type: 'overview' | 'settings' } | { type: 'batch'; id: string; rename: boolean }
@@ -14,11 +17,25 @@ export function App() {
   const [page, setPage] = useState<Page>({ type: 'overview' })
   const version = useLoad(getVersion).data ?? ''
   const { data: settings, error, reload, setData: setSettings } = useLoad(library.settings)
+  const { data: jobs, error: transferError, reload: refreshJobs } = useLoad(transfers.jobs)
+  const [exitRequested, setExitRequested] = useState(false)
+  const active = jobs?.some(nonterminal) ?? false
   const pane = useRef<HTMLElement>(null)
 
   useEffect(() => {
     document.documentElement.dataset.theme = settings?.theme ?? 'system'
   }, [settings?.theme])
+
+  useEffect(() => {
+    if (!active) return
+    const timer = globalThis.setInterval(() => void refreshJobs(), 500)
+    return () => globalThis.clearInterval(timer)
+  }, [active, refreshJobs])
+
+  useEffect(() => {
+    const close = listen('stow-close-requested', () => setExitRequested(true)).catch(() => undefined)
+    return () => { void close.then((unlisten) => unlisten?.()) }
+  }, [])
 
   function go(to: Page) {
     pane.current?.scrollTo(0, 0)
@@ -54,13 +71,18 @@ export function App() {
           </div> : <p className="muted" role="status">Opening library...</p>}
         </> : page.type === 'batch' ? (
           <BatchView key={page.id} id={page.id} renameInitially={page.rename} layout={settings.layout}
-            onLayout={(layout) => savePreferences({ layout })} onBack={overview} />
+            onLayout={(layout) => savePreferences({ layout })} onBack={overview}
+            jobs={jobs ?? []} refreshJobs={refreshJobs} transferError={transferError} />
         ) : page.type === 'settings' ? (
           <Preferences settings={settings} version={version} onChange={savePreferences} />
         ) : (
           <Overview open={(id, rename = false) => go({ type: 'batch', id, rename })} />
         )}
       </main>
+      {exitRequested && <Confirm title="Stop downloads and exit?" action="Stop and exit" danger
+        onClose={() => setExitRequested(false)} onConfirm={transfers.stopAndExit}>
+        <p>Queued, downloading, and paused transfers will stop. Your links and history stay saved. Retry interrupted downloads when you reopen Stow.</p>
+      </Confirm>}
     </div>
   )
 }

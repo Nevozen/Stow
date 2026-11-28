@@ -4,8 +4,12 @@ mod commands;
 mod fault;
 mod library;
 mod link;
+mod transfer_commands;
+mod transfers;
 
-use tauri::Manager;
+use std::sync::Arc;
+
+use tauri::{Emitter, Manager, WindowEvent};
 
 fn main() {
     tauri::Builder::default()
@@ -16,6 +20,16 @@ fn main() {
             {
                 commands::apply_chrome_theme(&window, settings.theme);
             }
+            let transfers = library
+                .as_ref()
+                .map_err(|error| *error)
+                .and_then(|library| {
+                    transfers::Transfers::open(
+                        Arc::clone(library),
+                        transfer_commands::default_directory(app),
+                    )
+                });
+            app.manage(transfer_commands::TransferState(transfers));
             app.manage(commands::LibraryState(library));
             Ok(())
         })
@@ -33,7 +47,25 @@ fn main() {
             commands::open_link,
             commands::get_settings,
             commands::update_preferences,
+            transfer_commands::list_jobs,
+            transfer_commands::start_item,
+            transfer_commands::preview_batch,
+            transfer_commands::start_batch,
+            transfer_commands::pause_job,
+            transfer_commands::resume_job,
+            transfer_commands::cancel_job,
+            transfer_commands::stop_and_exit,
         ])
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window
+                    .try_state::<transfer_commands::TransferState>()
+                    .is_some_and(|state| state.get().is_ok_and(|transfers| transfers.has_work()))
+            {
+                api.prevent_close();
+                let _ = window.emit("stow-close-requested", ());
+            }
+        })
         .run(tauri::generate_context!())
         .expect("could not start Stow");
 }

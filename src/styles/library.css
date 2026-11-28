@@ -114,7 +114,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 
 .link-columns {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) minmax(70px, .45fr) 74px 68px 34px;
+  grid-template-columns: 16px minmax(0, 1fr) minmax(70px, .45fr) 74px 108px 70px;
   align-items: center;
   gap: 12px;
   padding-inline: 10px;
@@ -124,6 +124,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .item-label { min-width: 0; font-weight: 550; }
 .item-subtitle { display: none; font-weight: 400; }
 .item-size { font-variant-numeric: tabular-nums; }
+.item-progress { display: block; font-variant-numeric: tabular-nums; }
+.success-text { color: var(--success); }
 .item-actions { display: flex; justify-content: end; }
 .card-layout .table-heading { display: flex; }
 .card-layout .link-list {
@@ -161,6 +163,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
   border-top: 1px solid var(--border);
 }
 .selection-bar strong { font-weight: 600; }
+.selection-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; }
 
 .menu-panel {
   width: max-content;
@@ -215,7 +218,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .settings-row select { min-width: 104px; }
 
 @media (max-width: 930px) {
-  .list-layout .link-columns { grid-template-columns: 16px minmax(0, 1fr) 62px 66px 34px; }
+  .list-layout .link-columns { grid-template-columns: 16px minmax(0, 1fr) 62px 96px 70px; }
   .list-layout .item-host { display: none; }
   .list-layout .item-subtitle { display: block; }
 }

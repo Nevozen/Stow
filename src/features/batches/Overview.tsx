@@ -61,7 +61,7 @@ export function Overview({ open }: { open: (id: string, rename?: boolean) => voi
                     <FolderClosed size={18} className="file-icon" aria-hidden="true" />
                     <span className="truncate" title={batch.name}>{batch.name}</span>
                   </button>
-                  <span className="small muted">{counted(batch.itemCount, 'link')}</span>
+                  <span className="small muted">{counted(batch.itemCount, 'link')}<br />{batch.completedCount} completed</span>
                   <time dateTime={batch.updatedAt} className="small muted">{formatDay(batch.updatedAt)}</time>
                   <Actions label={`Actions for ${batch.name}`} items={[
                     { label: 'Rename batch', run: () => open(batch.id, true) },

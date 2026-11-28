@@ -14,10 +14,12 @@ use crate::{
     link::{Link, name},
 };
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const BATCH_COLUMNS: &str = "b.id, b.name, b.updated_at, \
-    (SELECT count(*) FROM items i WHERE i.batch_id = b.id)";
+    (SELECT count(*) FROM items i WHERE i.batch_id = b.id),
+    (SELECT count(*) FROM items i WHERE i.batch_id = b.id AND EXISTS(
+        SELECT 1 FROM download_jobs j WHERE j.item_id = i.id AND j.state = 'completed'))";
 const ITEM_COLUMNS: &str = "id, display_label, host, known_size_bytes";
 
 #[derive(Debug, Serialize)]
@@ -27,6 +29,7 @@ pub struct Batch {
     pub name: String,
     pub updated_at: String,
     pub item_count: u32,
+    pub completed_count: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -73,13 +76,18 @@ macro_rules! preference {
     };
 }
 
+pub(crate) use preference;
+
 preference!(Theme { System => "system", Light => "light", Dark => "dark" });
 preference!(Layout { List => "list", Grid => "grid" });
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub theme: Theme,
     pub layout: Layout,
+    pub download_directory: Option<String>,
+    pub concurrency: u8,
 }
 
 pub struct Library {
@@ -119,6 +127,10 @@ impl Library {
         if version == 0 {
             tx.execute_batch(include_str!("../migrations/001-library.sql"))?;
             tx.pragma_update(None, "user_version", 1)?;
+        }
+        if version < 2 {
+            tx.execute_batch(include_str!("../migrations/002-transfers.sql"))?;
+            tx.pragma_update(None, "user_version", 2)?;
         }
         tx.commit()?;
         Ok(Self {
@@ -178,6 +190,7 @@ impl Library {
 
     pub fn delete_batch(&self, id: &str, confirmed: bool) -> Result<()> {
         self.write(|tx| {
+            Self::assert_no_active_job(tx, id, true)?;
             let has_links: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM items WHERE batch_id = ?1)",
                 [id],
@@ -247,6 +260,7 @@ impl Library {
 
     pub fn remove_item(&self, id: &str) -> Result<()> {
         self.write(|tx| {
+            Self::assert_no_active_job(tx, id, false)?;
             let batch_id = parent(tx, id)?;
             tx.execute("DELETE FROM items WHERE id = ?1", [id])?;
             touch(tx, &batch_id)
@@ -338,6 +352,7 @@ fn batch_from_row(row: &Row<'_>) -> rusqlite::Result<Batch> {
         name: row.get(1)?,
         updated_at: row.get(2)?,
         item_count: row.get(3)?,
+        completed_count: row.get(4)?,
     })
 }
 
@@ -375,12 +390,14 @@ fn touch(conn: &Connection, batch_id: &str) -> Result<()> {
 
 fn settings(conn: &Connection) -> Result<Settings> {
     Ok(conn.query_row(
-        "SELECT theme, layout FROM settings WHERE singleton = 1",
+        "SELECT theme, layout, download_directory, concurrency FROM settings WHERE singleton = 1",
         [],
         |row| {
             Ok(Settings {
                 theme: row.get(0)?,
                 layout: row.get(1)?,
+                download_directory: row.get(2)?,
+                concurrency: row.get(3)?,
             })
         },
     )?)
@@ -452,7 +469,9 @@ mod tests {
             lib.settings().unwrap(),
             Settings {
                 theme: Theme::Dark,
-                layout: Layout::Grid
+                layout: Layout::Grid,
+                download_directory: None,
+                concurrency: 2,
             }
         );
         assert_eq!(

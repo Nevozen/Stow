@@ -12,6 +12,7 @@ export interface Batch {
   name: string
   updatedAt: string
   itemCount: number
+  completedCount: number
 }
 
 export interface Item {

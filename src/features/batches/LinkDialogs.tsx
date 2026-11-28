@@ -6,23 +6,25 @@ import type { Item } from '../../lib/models.ts'
 export function AddLink({ batchId, onClose, onSaved }: {
   batchId: string
   onClose: () => void
-  onSaved: () => Promise<void>
+  onSaved: (item: Item, download: boolean) => Promise<void>
 }) {
   const [url, setUrl] = useState('')
   const [label, setLabel] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [duplicate, setDuplicate] = useState(false)
+  const [downloadDuplicate, setDownloadDuplicate] = useState(false)
 
-  async function add(allowDuplicate: boolean) {
+  async function add(allowDuplicate: boolean, download = false) {
     setBusy(true)
     setError('')
     try {
-      await library.addLink(batchId, url, label, allowDuplicate)
-      await onSaved()
+      const item = await library.addLink(batchId, url, label, allowDuplicate)
+      await onSaved(item, download)
       onClose()
     } catch (problem) {
       setDuplicate(faultCode(problem) === 'duplicate')
+      setDownloadDuplicate(download)
       setError(faultMessage(problem))
     } finally {
       setBusy(false)
@@ -46,7 +48,11 @@ export function AddLink({ batchId, onClose, onSaved }: {
         {error && <p className={duplicate ? 'warning-text' : 'error'} role="alert">{error}</p>}
         <div className="dialog-actions">
           <button type="button" className="button" onClick={onClose} disabled={busy}>Cancel</button>
-          {duplicate && <button type="button" className="button" disabled={busy} onClick={() => void add(true)}>Add duplicate</button>}
+          {duplicate
+            ? <button type="button" className="button" disabled={busy} onClick={() => void add(true, downloadDuplicate)}>
+              {downloadDuplicate ? 'Add duplicate and download' : 'Add duplicate'}
+            </button>
+            : <button type="button" className="button" disabled={busy || !url.trim()} onClick={() => void add(false, true)}>Download now</button>}
           <button type="submit" className="button primary" disabled={busy}>Add to batch</button>
         </div>
       </form>

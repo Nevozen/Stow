@@ -1,0 +1,61 @@
+import { invoke } from '@tauri-apps/api/core'
+
+export type JobState = 'queued' | 'downloading' | 'paused' | 'completed' | 'failed' | 'canceled' | 'interrupted' | 'requires_browser'
+export type Intent = 'start' | 'retry' | 'redownload'
+
+export interface Job {
+  id: string
+  itemId: string | null
+  label: string
+  host: string
+  state: JobState
+  filename: string | null
+  downloadedBytes: number
+  totalBytes: number | null
+  message: string | null
+  createdAt: string
+  finishedAt: string | null
+  canPause: boolean
+  missing: boolean
+}
+
+export interface Preview {
+  ids: string[]
+  knownBytes: number
+  unknownCount: number
+  skipped: number
+}
+
+interface Enqueued {
+  started: number
+  skipped: number
+}
+
+export const transfers = {
+  jobs: () => invoke<Job[]>('list_jobs'),
+  start: (itemId: string, intent: Intent) => invoke<Enqueued>('start_item', { itemId, intent }),
+  preview: (batchId: string, ids: string[] | null) => invoke<Preview>('preview_batch', { batchId, ids }),
+  startBatch: (batchId: string, ids: string[]) => invoke<Enqueued>('start_batch', { batchId, ids }),
+  pause: (id: string) => invoke<void>('pause_job', { id }),
+  resume: (id: string) => invoke<void>('resume_job', { id }),
+  cancel: (id: string) => invoke<void>('cancel_job', { id }),
+  stopAndExit: () => invoke<void>('stop_and_exit'),
+}
+
+export const stateLabel: Record<JobState, string> = {
+  queued: 'Queued', downloading: 'Downloading', paused: 'Paused', completed: 'Completed',
+  failed: 'Failed', canceled: 'Canceled', interrupted: 'Interrupted', requires_browser: 'Requires browser',
+}
+
+export const nonterminal = (job: Job) => job.state === 'queued' || job.state === 'downloading' || job.state === 'paused'
+
+export function itemJobs(jobs: Job[]) {
+  const latest = new Map<string, Job>()
+  const completed = new Set<string>()
+  for (const job of jobs) {
+    if (!job.itemId) continue
+    if (!latest.has(job.itemId)) latest.set(job.itemId, job)
+    if (job.state === 'completed') completed.add(job.itemId)
+  }
+  return { latest, completed }
+}

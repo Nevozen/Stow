@@ -43,6 +43,58 @@ impl Fault {
         "open_browser",
         "Stow could not open the default browser. You can still copy the link.",
     );
+    pub const STORAGE: Self = Self::new(
+        "storage",
+        "Stow could not write or verify the file in the download folder.",
+    );
+    pub const DIRECTORY_PERMISSION: Self = Self::new(
+        "directory_permission",
+        "Stow does not have permission to write to the download folder.",
+    );
+    pub const ENGINE: Self = Self::new("engine_unavailable", "The download engine is unavailable.");
+    pub const NETWORK: Self = Self::new("network", "The connection failed or stopped responding.");
+    pub const HTTP_PERMISSION: Self = Self::new(
+        "http_permission",
+        "The server requires permission. Try opening the link in your browser.",
+    );
+    pub const HTTP_MISSING: Self =
+        Self::new("http_missing", "The server could not find this file.");
+    pub const HTTP_STATUS: Self = Self::new(
+        "http_status",
+        "The server did not return a downloadable file.",
+    );
+    pub const HTTP_ENCODING: Self = Self::new(
+        "http_encoding",
+        "The server sent an unsupported response encoding.",
+    );
+    pub const BROWSER: Self = Self::new(
+        "requires_browser",
+        "This link leads to a page, not a direct file. Open it in your browser.",
+    );
+    pub const RANGE_CHANGED: Self = Self::new(
+        "range_changed",
+        "The server did not confirm the same file for resume. Retry to start over.",
+    );
+    pub const INCOMPLETE: Self = Self::new(
+        "incomplete_file",
+        "The received file did not match the server's declared size.",
+    );
+    pub const INTERRUPTED: Self = Self::new(
+        "interrupted",
+        "Stow stopped before this download finished. Retry to start over.",
+    );
+    pub const JOB_STATE: Self = Self::new(
+        "job_state",
+        "The transfer has changed. Refresh and try again.",
+    );
+    pub const CANNOT_PAUSE: Self = Self::new(
+        "cannot_pause",
+        "This download cannot be safely paused yet. The server must support validated byte ranges.",
+    );
+    pub const ITEM_BUSY: Self = Self::new(
+        "item_busy",
+        "Cancel active transfers before removing these links.",
+    );
 }
 
 impl From<rusqlite::Error> for Fault {
