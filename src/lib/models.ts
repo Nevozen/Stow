@@ -1,0 +1,27 @@
+export type Theme = 'system' | 'light' | 'dark'
+export type Layout = 'list' | 'grid'
+export type Direction = 'up' | 'down'
+
+export interface Settings {
+  theme: Theme
+  layout: Layout
+}
+
+export interface Batch {
+  id: string
+  name: string
+  updatedAt: string
+  itemCount: number
+}
+
+export interface Item {
+  id: string
+  displayLabel: string
+  host: string
+  knownSizeBytes: number | null
+}
+
+export interface BatchDetail {
+  batch: Batch
+  items: Item[]
+}

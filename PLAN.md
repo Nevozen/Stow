@@ -94,12 +94,13 @@ Execute incrementally in order. Each milestone should be a working, independentl
 - Inspect existing repo and permissions, determine integration branch; scaffold only if needed. Configure Tauri desktop shell, compatible stable dependencies, lockfiles, lint/typecheck/test/build scripts, Rust formatting/checks, CI as appropriate. Ensure secrets/build artifacts ignored. Document development prerequisites, Windows target, run commands.
 - Minimal shell/theme and navigation may be staged here; unavailable sections are not represented as working features.
 - Gate: app launches in available desktop environment, frontend and Rust checks pass or exact blockers recorded. Example: `chore(app): Initialize desktop application`.
-- Progress: Tauri 2 shell, React/Vite build, lockfiles, and Windows CI are configured. Frontend lint, typecheck, and production build passed. This machine lacks the MSVC C++ workload and Windows 10/11 SDK; native verification is still pending.
+- Progress: Tauri 2 shell, React/Vite build, and lockfiles are in place. Windows CI passed Rust formatting, Clippy, tests, and the standalone release build for the foundation. The local MSVC workload and SDK are missing; desktop launch verification is still pending.
 
 ### M1 — Persistent library [ ]
 - SQLite migrations, batch/item/settings repositories and commands, counter, URL validation, duplicate handling, unit/integration tests with temporary database.
 - Implement overview, create/rename/delete, detail, add link/save offline, edit label, copy/open/remove, reordering and persistence. Add light/dark/system theme, list/grid, selection, search and empty/error states.
 - Gate: offline add triggers no host traffic or job; reload/restart preserves data; list/grid parity. Examples: `feat(batches): Add persistent batch library`, `feat(batches): Add link organization and view controls`.
+- Progress: SQLite migration and typed library IPC, organization views, and persistent preferences are implemented. Frontend lint, typecheck, selection test, and production build passed, as did seven library tests compiled in an isolated Windows GNU harness. The Windows restart, keyboard and no-traffic smoke test is configured; the gate remains open pending desktop verification.
 
 ### M2 — Real downloads [ ]
 - Engine interface and production adapter; sidecar/prerequisite setup, queue state machine and persistence. Single download, explicit Download now, confirmed selected/all, supported pause/resume, cancel/retry, collision-safe output, fallback for share links.

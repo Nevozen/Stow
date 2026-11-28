@@ -29,4 +29,5 @@ jobs:
       - run: cargo +stable fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo +stable clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo +stable test --manifest-path src-tauri/Cargo.toml --locked
-      - run: npm run tauri build -- --no-bundle --ci
+      - run: npm run tauri build -- --debug --no-bundle --ci
+      - run: npm run test:desktop

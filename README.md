@@ -1,8 +1,20 @@
 # Stow
 
 Stow is a Windows-first, local desktop workspace for collecting download links
-in batches and choosing what to download later. The initial build opens the
-native Batches shell. Library persistence and transfers are not yet available.
+in batches and choosing what to download later. It opens directly to Batches.
+
+## Current features
+
+- Create automatically numbered batches, then rename, search, or delete them.
+- Save HTTP/HTTPS links offline, including Google Drive and MediaFire share
+  pages. Add labels, search by label or host, reorder links, and switch between
+  list and card views. Exact duplicates require explicit confirmation.
+- Copy the original link or explicitly open it in your default browser.
+- Persist batches, links, order, theme, and layout in local SQLite.
+
+Saving links does not contact the host or start any transfer. This version is a
+working link library; the download queue and transfer controls are not yet
+available.
 
 ## Develop on Windows
 
@@ -36,11 +48,15 @@ npm run tauri build -- --no-bundle --ci
 To smoke-test the native WebView2 app locally, run
 `npm run tauri build -- --debug --no-bundle --ci` followed by
 `npm run test:desktop`. The test starts and stops its own process and temporary
-WebView2 profile. Run it in an interactive Windows desktop session.
+library and WebView2 profile. Run it in an interactive Windows desktop session.
+Set `STOW_CAPTURE_SCREENSHOTS=1` to capture test fixtures in `test-results/`.
 
 Run `npm run tauri build -- --ci` to build the Windows NSIS installer. This is
 a local build, not a distribution or release step. No distribution license has
 been designated for Stow; dependencies have their own licenses.
 
-The application ID is `com.nevozen.stow`. Preserve the ID across updates so future
-builds can find existing application data.
+The application ID is `com.nevozen.stow`. On Windows the library is
+`%LOCALAPPDATA%\com.nevozen.stow\stow.sqlite3`. It includes original URLs,
+including query strings, in unencrypted local storage. Protect the app data
+directory as you would any file containing private links. Preserve the app ID
+across upgrades so Stow can find the existing library.

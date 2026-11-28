@@ -3,5 +3,20 @@
   "identifier": "main",
   "description": "Minimal permissions for the local main window",
   "windows": ["main"],
-  "permissions": ["core:app:allow-version"]
+  "permissions": [
+    "core:app:allow-version",
+    "allow-list-batches",
+    "allow-create-batch",
+    "allow-rename-batch",
+    "allow-delete-batch",
+    "allow-batch-detail",
+    "allow-add-link",
+    "allow-rename-link",
+    "allow-remove-link",
+    "allow-move-link",
+    "allow-original-url",
+    "allow-open-link",
+    "allow-get-settings",
+    "allow-update-preferences"
+  ]
 }

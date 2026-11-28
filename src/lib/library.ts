@@ -1,0 +1,32 @@
+import { invoke } from '@tauri-apps/api/core'
+import type { Batch, BatchDetail, Direction, Item, Settings } from './models.ts'
+
+export const library = {
+  batches: () => invoke<Batch[]>('list_batches'),
+  createBatch: () => invoke<Batch>('create_batch'),
+  renameBatch: (id: string, name: string) => invoke<Batch>('rename_batch', { id, name }),
+  deleteBatch: (id: string, confirmed: boolean) => invoke<void>('delete_batch', { id, confirmed }),
+  detail: (id: string) => invoke<BatchDetail>('batch_detail', { id }),
+  addLink: (batchId: string, url: string, label: string, allowDuplicate: boolean) =>
+    invoke<Item>('add_link', { batchId, url, label, allowDuplicate }),
+  renameLink: (id: string, label: string) => invoke<Item>('rename_link', { id, label }),
+  removeLink: (id: string) => invoke<void>('remove_link', { id }),
+  moveLink: (id: string, direction: Direction) => invoke<void>('move_link', { id, direction }),
+  originalUrl: (id: string) => invoke<string>('original_url', { id }),
+  openLink: (id: string) => invoke<void>('open_link', { id }),
+  settings: () => invoke<Settings>('get_settings'),
+  updatePreferences: (changes: Partial<Settings>) => invoke<Settings>('update_preferences', changes),
+}
+
+export function faultCode(error: unknown): string | undefined {
+  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') {
+    return error.code
+  }
+}
+
+export function faultMessage(error: unknown, fallback = 'Something went wrong. Please try again.'): string {
+  if (faultCode(error) && error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') {
+    return error.message
+  }
+  return fallback
+}
