@@ -1,0 +1,111 @@
+use serde::Serialize;
+
+pub type Result<T> = std::result::Result<T, Fault>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Fault {
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+impl Fault {
+    pub const fn new(code: &'static str, message: &'static str) -> Self {
+        Self { code, message }
+    }
+
+    pub const LIBRARY: Self = Self::new(
+        "library_unavailable",
+        "Stow could not access its local library. Check that the app data folder is writable.",
+    );
+    pub const NEWER_LIBRARY: Self = Self::new(
+        "newer_library",
+        "This library was saved by a newer version of Stow. Reopen it with that version.",
+    );
+    pub const ALREADY_OPEN: Self = Self::new(
+        "already_open",
+        "This library is already open in another Stow window. Close that window before reopening it here.",
+    );
+    pub const NOT_FOUND: Self = Self::new("not_found", "This entry is no longer in the library.");
+    pub const INVALID_NAME: Self = Self::new(
+        "invalid_name",
+        "Enter a name of 1 to 120 characters without control characters.",
+    );
+    pub const INVALID_URL: Self = Self::new(
+        "invalid_url",
+        "Enter a valid HTTP or HTTPS link without a username or password.",
+    );
+    pub const DUPLICATE: Self = Self::new("duplicate", "This link is already in the batch.");
+    pub const CONFIRM_DELETE: Self = Self::new(
+        "confirm_delete",
+        "This batch contains saved links. Confirm before deleting it.",
+    );
+    pub const OPEN_BROWSER: Self = Self::new(
+        "open_browser",
+        "Stow could not open the default browser. You can still copy the link.",
+    );
+    pub const STORAGE: Self = Self::new(
+        "storage",
+        "Stow could not write or verify the file in the download folder.",
+    );
+    pub const DIRECTORY_PERMISSION: Self = Self::new(
+        "directory_permission",
+        "Stow does not have permission to write to the download folder.",
+    );
+    pub const DIRECTORY_CHANGED: Self = Self::new(
+        "directory_changed",
+        "The download folder no longer resolves to the selected location. Check Settings and retry.",
+    );
+    pub const ENGINE: Self = Self::new("engine_unavailable", "The download engine is unavailable.");
+    pub const NETWORK: Self = Self::new("network", "The connection failed or stopped responding.");
+    pub const HTTP_PERMISSION: Self = Self::new(
+        "http_permission",
+        "The server requires permission. Try opening the link in your browser.",
+    );
+    pub const HTTP_MISSING: Self =
+        Self::new("http_missing", "The server could not find this file.");
+    pub const HTTP_STATUS: Self = Self::new(
+        "http_status",
+        "The server did not return a downloadable file.",
+    );
+    pub const HTTP_ENCODING: Self = Self::new(
+        "http_encoding",
+        "The server sent an unsupported response encoding.",
+    );
+    pub const BROWSER: Self = Self::new(
+        "requires_browser",
+        "This link leads to a page, not a direct file. Open it in your browser.",
+    );
+    pub const RANGE_CHANGED: Self = Self::new(
+        "range_changed",
+        "The server did not confirm the same file for resume. Retry to start over.",
+    );
+    pub const INCOMPLETE: Self = Self::new(
+        "incomplete_file",
+        "The received file did not match the server's declared size.",
+    );
+    pub const INTERRUPTED: Self = Self::new(
+        "interrupted",
+        "Stow stopped before this download finished. Retry to start over.",
+    );
+    pub const JOB_STATE: Self = Self::new(
+        "job_state",
+        "The transfer has changed. Refresh and try again.",
+    );
+    pub const CANNOT_PAUSE: Self = Self::new(
+        "cannot_pause",
+        "This download cannot be safely paused yet. The server must support validated byte ranges.",
+    );
+    pub const ITEM_BUSY: Self = Self::new(
+        "item_busy",
+        "Cancel active transfers before removing these links.",
+    );
+}
+
+impl From<rusqlite::Error> for Fault {
+    fn from(error: rusqlite::Error) -> Self {
+        match error {
+            rusqlite::Error::QueryReturnedNoRows => Self::NOT_FOUND,
+            _ => Self::LIBRARY,
+        }
+    }
+}

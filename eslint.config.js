@@ -1,0 +1,21 @@
+import js from '@eslint/js'
+import { defineConfig, globalIgnores } from 'eslint/config'
+import reactHooks from 'eslint-plugin-react-hooks'
+import tseslint from 'typescript-eslint'
+
+export default defineConfig([
+  globalIgnores(['dist', 'src-tauri', 'test-results']),
+  js.configs.recommended,
+  tseslint.configs.recommended,
+  {
+    files: ['tests/**/*.mjs'],
+    languageOptions: {
+      globals: { AbortSignal: 'readonly', WebSocket: 'readonly' },
+    },
+  },
+  {
+    files: ['src/**/*.tsx'],
+    plugins: { 'react-hooks': reactHooks },
+    rules: reactHooks.configs.recommended.rules,
+  },
+])

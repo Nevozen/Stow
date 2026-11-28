@@ -1,0 +1,456 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { createServer as httpServer } from 'node:http'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import process from 'node:process'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { URL } from 'node:url'
+
+async function waitFor(probe, description, timeout = 15_000) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const result = await Promise.resolve().then(probe).catch((error) => {
+      throw new Error(`Waiting for ${description}: ${error.message}`, { cause: error })
+    })
+    if (result) return result
+    await delay(100)
+  }
+  throw new Error(`Timed out waiting for ${description}`)
+}
+
+async function availablePort() {
+  const server = createServer().listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address()
+  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  return port
+}
+
+async function startDesktop(directory) {
+  const port = await availablePort()
+  const profile = await mkdtemp(join(directory, 'webview-'))
+  const app = spawn(process.env.STOW_TEST_EXE ?? 'src-tauri/target/debug/stow.exe', [], {
+    env: {
+      ...process.env,
+      STOW_TEST_DATA_DIR: join(directory, 'library'),
+      STOW_TEST_WEBVIEW_DIR: profile,
+      STOW_TEST_DEVTOOLS_PORT: String(port),
+    },
+    stdio: 'inherit',
+  })
+  let spawnError
+  app.on('error', (error) => { spawnError = error })
+  let socket
+  const stop = async () => {
+    socket?.close()
+    if (app.pid && app.exitCode === null && app.signalCode === null) {
+      const exited = once(app, 'exit')
+      app.kill()
+      await exited
+    }
+  }
+
+  try {
+    let diagnosis = 'no DevTools response'
+    const targets = await waitFor(async () => {
+      if (spawnError) throw spawnError
+      if (app.exitCode !== null) throw new Error(`Stow exited with code ${app.exitCode}`)
+      try {
+        const response = await globalThis.fetch(`http://127.0.0.1:${port}/json/list`, {
+          signal: AbortSignal.timeout(1000),
+        })
+        const pages = await response.json()
+        diagnosis = `DevTools targets: ${pages.map(({ type, url }) => `${type} at ${new URL(url).origin}`).join(', ')}`
+        return pages.find(({ type, url, title }) => type === 'page' &&
+          (title === 'Stow' || /^(https?:\/\/tauri\.localhost|tauri:\/\/localhost)(\/|$)/.test(url)))
+      } catch (error) {
+        diagnosis = error.cause?.code ?? error.message
+        return null
+      }
+    }, 'the Stow WebView2 page', 35_000).catch((error) => {
+      throw new Error(`${error.message} (${diagnosis})`)
+    })
+    socket = new WebSocket(targets.webSocketDebuggerUrl)
+    await once(socket, 'open')
+    let id = 0
+    const send = (method, params) => new Promise((resolve, reject) => {
+      const requestId = ++id
+      const timer = globalThis.setTimeout(() => {
+        socket.removeEventListener('message', onMessage)
+        reject(new Error(`${method} timed out`))
+      }, 15_000)
+      function onMessage(event) {
+        const response = JSON.parse(event.data)
+        if (response.id !== requestId) return
+        globalThis.clearTimeout(timer)
+        socket.removeEventListener('message', onMessage)
+        if (response.error) reject(new Error(response.error.message))
+        else resolve(response.result)
+      }
+      socket.addEventListener('message', onMessage)
+      socket.send(JSON.stringify({ id: requestId, method, params }))
+    })
+    const evaluate = async (expression) => {
+      const { result, exceptionDetails } = await send('Runtime.evaluate', {
+        expression, returnByValue: true, awaitPromise: true,
+      })
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+      return result.value
+    }
+    await waitFor(() => evaluate('typeof window.__TAURI_INTERNALS__?.invoke === "function"'), 'the Tauri IPC bridge')
+    return {
+      stop,
+      send,
+      requestClose: () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`], { timeout: 5000 }),
+      waitForExit: async () => {
+        await waitFor(() => app.exitCode !== null || app.signalCode !== null, 'Stow to exit')
+        assert.equal(app.exitCode, 0)
+      },
+      evaluate,
+    }
+  } catch (error) {
+    await stop()
+    throw error
+  }
+}
+
+async function click(app, label, defer = false) {
+  await waitFor(() => app.evaluate(`(() => {
+    const control = [...document.querySelectorAll('button, input[type="checkbox"]')].find(
+      (node) => node.checkVisibility() && !node.disabled && (node.getAttribute('aria-label') ?? node.textContent.trim()) === ${JSON.stringify(label)}
+    )
+    if (!control) return false
+    control.focus()
+    if (${defer}) setTimeout(() => control.click(), 100)
+    else control.click()
+    return true
+  })()`), label)
+}
+
+async function fill(app, selector, value) {
+  await waitFor(() => app.evaluate(`(() => {
+    const input = document.querySelector(${JSON.stringify(selector)})
+    if (!input?.checkVisibility()) return false
+    input.focus()
+    input.select()
+    return true
+  })()`), selector)
+  await app.send('Input.insertText', { text: value })
+}
+
+async function key(app, key, code) {
+  const text = key === 'Enter' ? '\r' : ''
+  await app.send('Input.dispatchKeyEvent', { type: 'keyDown', key, text, unmodifiedText: text,
+    code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code })
+  await app.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code })
+}
+
+async function textAppears(app, selector, value) {
+  await waitFor(() => app.evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(selector)})).some(
+    (node) => node.textContent.includes(${JSON.stringify(value)}))`), value)
+}
+
+async function addLink(app, url, label = '') {
+  await click(app, 'Add link')
+  await fill(app, 'dialog[open] input[placeholder="https://example.com/file.zip"]', url)
+  if (label) await fill(app, 'dialog[open] input[placeholder="Use the file name or host"]', label)
+  await key(app, 'Enter', 13)
+}
+
+async function screenshot(app, name) {
+  if (!process.env.STOW_CAPTURE_SCREENSHOTS) return
+  await mkdir('test-results', { recursive: true })
+  const { data } = await app.send('Page.captureScreenshot', { format: 'png' })
+  await writeFile(join('test-results', `${name}.png`), globalThis.Buffer.from(data, 'base64'))
+}
+
+async function selectOption(app, selector, value) {
+  await waitFor(() => app.evaluate(`(() => {
+    const select = document.querySelector(${JSON.stringify(selector)})
+    if (!select || select.disabled) return false
+    select.value = ${JSON.stringify(value)}
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    return true
+  })()`), selector)
+}
+
+test('Windows library saves and reopens links, order, selection layout and appearance', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'stow-desktop-'))
+  let connections = 0
+  const server = createServer((socket) => { connections += 1; socket.destroy() }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const fixture = `http://127.0.0.1:${server.address().port}`
+  let app
+  try {
+    app = await startDesktop(directory)
+    await textAppears(app, 'h2', 'No batches yet')
+    await click(app, 'New batch')
+    await fill(app, 'input[aria-label="Batch name"]', 'Course archives')
+    await key(app, 'Enter', 13)
+    await textAppears(app, 'h1', 'Course archives')
+    await click(app, 'Batches')
+    await click(app, 'New batch')
+    await waitFor(() => app.evaluate('document.querySelector(\'input[aria-label="Batch name"]\')?.value === "Batch 2"'), 'automatic batch number')
+    await key(app, 'Escape', 27)
+    await textAppears(app, 'h1', 'Batch 2')
+    await click(app, 'Batches')
+    await click(app, 'Course archives')
+
+    await click(app, 'Add link')
+    await fill(app, 'dialog[open] input[placeholder="https://example.com/file.zip"]', 'file:///not-allowed')
+    await key(app, 'Enter', 13)
+    await textAppears(app, 'dialog [role="alert"]', 'valid HTTP or HTTPS')
+    await key(app, 'Escape', 27)
+    await waitFor(() => app.evaluate('document.activeElement.textContent.trim() === "Add link"'), 'focus restored to Add link')
+
+    const entries = [
+      [`${fixture}/lecture%20one.zip?token=PRIVATE_FIXTURE_TOKEN#keep`, 'Lecture one'],
+      [`${fixture}/lecture-two.zip`, 'Lecture two'],
+      [`${fixture}/notes.pdf`, 'Notes'],
+      ['https://drive.google.com/file/d/example/view', 'Drive share'],
+      ['https://www.mediafire.com/file/example/archive.zip/file', 'MediaFire share'],
+    ]
+    for (const [url, label] of entries) {
+      await addLink(app, url, label)
+      await textAppears(app, '.item-label', label)
+    }
+    await addLink(app, entries[0][0], 'Should not replace')
+    await textAppears(app, 'dialog [role="alert"]', 'already in the batch')
+    await click(app, 'Cancel')
+    assert.equal(await app.evaluate('document.body.innerText.includes("PRIVATE_FIXTURE_TOKEN")'), false)
+
+    await click(app, 'Select Lecture two')
+    await click(app, 'Grid view')
+    await textAppears(app, '.selection-bar', '1 selected')
+    assert.equal(await app.evaluate('document.querySelector(\'input[aria-label="Select Lecture two"]\').checked'), true)
+    await click(app, 'Actions for Lecture two')
+    await click(app, 'Move up')
+    await waitFor(() => app.evaluate('document.querySelector(".link-row .item-label").textContent.includes("Lecture two")'), 'persisted order')
+    await click(app, 'Settings')
+    await selectOption(app, '#theme', 'light')
+    await waitFor(() => app.evaluate('document.documentElement.dataset.theme === "light"'), 'light theme')
+    await selectOption(app, '#concurrency', '3')
+    await click(app, 'Batches')
+    await click(app, 'Course archives')
+    await screenshot(app, 'library-light')
+
+    await click(app, 'Add link')
+    await click(app, 'Paste multiple links')
+    await fill(app, 'dialog textarea', `${entries[0][0]}\nfile:///invalid\n${fixture}/bonus.zip\n${fixture}/excluded.zip`)
+    await click(app, 'Review links')
+    await textAppears(app, '.bulk-lines', 'Duplicate')
+    await textAppears(app, '.bulk-lines', 'Invalid URL')
+    await app.evaluate('document.querySelectorAll(".bulk-lines input")[3].click()')
+    await click(app, 'Add 1 link')
+    await textAppears(app, '.item-label', 'bonus.zip')
+
+    await click(app, 'Settings')
+    await selectOption(app, '#theme', 'dark')
+    await waitFor(() => app.evaluate('document.documentElement.dataset.theme === "dark"'), 'dark theme')
+    app.requestClose()
+    await app.waitForExit()
+    await app.stop()
+
+    app = await startDesktop(directory)
+    await textAppears(app, '.batch-row', 'Batch 2')
+    await click(app, 'Course archives')
+    await waitFor(() => app.evaluate('document.querySelectorAll(".card-layout .link-row").length === 6'), 'six persisted cards')
+    assert.equal(await app.evaluate('document.querySelector(".link-row .item-label").textContent.includes("Lecture two")'), true)
+    assert.equal(await app.evaluate('document.documentElement.dataset.theme'), 'dark')
+    await app.send('Emulation.setDeviceMetricsOverride', { width: 800, height: 520, deviceScaleFactor: 1, mobile: false })
+    assert.equal(await app.evaluate('document.querySelector(".main-pane").scrollWidth <= document.querySelector(".main-pane").clientWidth'), true)
+    await screenshot(app, 'library-dark-narrow')
+    await click(app, 'Settings')
+    await waitFor(() => app.evaluate('document.querySelector("#concurrency")?.value === "3"'), 'persisted concurrency')
+    assert.equal(connections, 0)
+  } finally {
+    await app?.stop()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
+  }
+})
+
+test('direct transfers write and resume real bytes, reject web pages and never restart silently', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'stow-transfers-'))
+  const payload = globalThis.Buffer.from(Uint8Array.from({ length: 512 * 1024 }, (_, index) => index % 251))
+  const requests = []
+  let finishUnknown
+  const server = httpServer((request, response) => {
+    requests.push({ path: request.url, range: request.headers.range })
+    if (request.url === '/unknown.bin') {
+      response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Transfer-Encoding': 'chunked' })
+      response.write(payload.subarray(0, 8192))
+      finishUnknown = () => response.end(payload.subarray(8192))
+      return
+    }
+    if (request.url === '/page') {
+      response.writeHead(200, { 'Content-Type': 'application/octet-stream' })
+      response.end('<!doctype HTML><html><body>Please sign in</body></html>')
+      return
+    }
+    if (request.url === '/missing') {
+      response.writeHead(404).end()
+      return
+    }
+    const offset = Number(request.headers.range?.match(/^bytes=(\d+)-$/)?.[1] ?? 0)
+    const headers = {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': payload.length - offset,
+      'Accept-Ranges': 'bytes',
+      ETag: '"fixture-v1"',
+    }
+    if (offset > 0) {
+      assert.equal(request.headers['if-range'], '"fixture-v1"')
+      headers['Content-Range'] = `bytes ${offset}-${payload.length - 1}/${payload.length}`
+    }
+    if (request.url.startsWith('/direct')) headers['Content-Disposition'] = 'attachment; filename="report.zip"'
+    response.writeHead(offset ? 206 : 200, headers)
+    if (request.url.startsWith('/direct') || offset) response.end(payload.subarray(offset))
+    else response.write(payload.subarray(0, 8192))
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const origin = `http://127.0.0.1:${server.address().port}`
+  const dest = join(directory, 'library', 'downloads')
+  let app
+  const call = (command, args = {}) => app.evaluate(
+    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`,
+  ).catch((error) => {
+    throw new Error(`${command}: ${error.message}`, { cause: error })
+  })
+  const job = (itemId, predicate) => waitFor(async () => (await call('list_jobs')).find(
+    (entry) => entry.itemId === itemId && predicate(entry),
+  ), 'transfer state')
+  try {
+    app = await startDesktop(directory)
+    await textAppears(app, 'h2', 'No batches yet')
+    await click(app, 'New batch')
+    await waitFor(() => app.evaluate('document.querySelector(\'input[aria-label="Batch name"]\')?.value === "Batch 1"'), 'new batch')
+    const [batch] = await call('list_batches')
+    const add = (path, label) => call('add_link', { batchId: batch.id, url: `${origin}${path}`, label, allowDuplicate: false })
+    const [direct, slow, page, missing, canceled, interrupted] = await Promise.all([
+      add('/direct.zip', 'Direct'), add('/slow.zip', 'Slow'), add('/page', 'Landing'),
+      add('/missing', 'Missing'), add('/cancel.zip', 'Cancel'), add('/interrupt.zip', 'Interrupt'),
+    ])
+    assert.equal(requests.length, 0)
+    assert.deepEqual(await call('list_jobs'), [])
+    await writeFile(join(dest, 'report.zip'), 'do not overwrite')
+
+    await click(app, 'Batches')
+    await click(app, 'Batch 1')
+    await click(app, 'Download Direct')
+    const completed = await job(direct.id, (entry) => entry.state === 'completed')
+    assert.equal(completed.filename, 'report (1).zip')
+    assert.deepEqual(await readFile(join(dest, completed.filename)), payload)
+    assert.equal(await readFile(join(dest, 'report.zip'), 'utf8'), 'do not overwrite')
+    assert.deepEqual(requests.map(({ path }) => path), ['/direct.zip'])
+    await click(app, 'Completed')
+    await textAppears(app, '.transfer-row', 'report (1).zip')
+    await screenshot(app, 'completed')
+    await click(app, 'Open file')
+    await textAppears(app, 'dialog[open]', 'Only open files you trust')
+    await click(app, 'Cancel')
+    await click(app, 'Batches')
+    await click(app, 'Batch 1')
+
+    await click(app, 'Select Slow')
+    await click(app, 'Download selected')
+    await textAppears(app, 'dialog', '1 link with unknown size')
+    await click(app, 'Start downloads')
+    const running = await job(slow.id, (entry) => entry.state === 'downloading' && entry.canPause)
+    assert.ok(running.downloadedBytes > 0 && running.downloadedBytes < payload.length)
+    assert.equal((await call('start_item', { itemId: slow.id, intent: 'start' })).started, 0)
+    await click(app, 'Downloads')
+    await waitFor(() => app.evaluate('document.querySelector("progress[aria-label=\'Progress for Slow\']")?.value > 0'), 'real progress')
+    await screenshot(app, 'downloads')
+    await click(app, 'Actions for Slow')
+    await click(app, 'Pause')
+    const paused = await job(slow.id, (entry) => entry.state === 'paused')
+    await click(app, 'Actions for Slow')
+    await click(app, 'Resume')
+    const resumed = await job(slow.id, (entry) => entry.state === 'completed')
+    assert.equal(resumed.id, paused.id)
+    assert.deepEqual(await readFile(join(dest, resumed.filename)), payload)
+    assert.ok(requests.some(({ path, range }) => path === '/slow.zip' && range === `bytes=${paused.downloadedBytes}-`))
+
+    await click(app, 'Batches')
+    await click(app, 'Batch 1')
+    await click(app, 'Download all')
+    await textAppears(app, 'dialog[open]', '4 eligible links')
+    await textAppears(app, 'dialog[open]', '2 links skipped')
+    await click(app, 'Cancel')
+    const start = (item) => call('start_item', { itemId: item.id, intent: 'start' })
+    await start(page)
+    await start(missing)
+    assert.equal((await job(page.id, (entry) => entry.state === 'requires_browser')).filename, null)
+    assert.match((await job(missing.id, (entry) => entry.state === 'failed')).message, /could not find/)
+
+    const unknown = await add('/unknown.bin', 'Unknown length')
+    await start(unknown)
+    const streaming = await job(unknown.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
+    assert.equal(streaming.totalBytes, null)
+    assert.equal(streaming.canPause, false)
+    finishUnknown()
+    const actual = await job(unknown.id, (entry) => entry.state === 'completed')
+    assert.equal(actual.totalBytes, payload.length)
+    assert.deepEqual(await readFile(join(dest, actual.filename)), payload)
+
+    await call('update_concurrency', { value: 1 })
+    await start(canceled)
+    const canceling = await job(canceled.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
+    await start(interrupted)
+    await job(interrupted.id, (entry) => entry.state === 'queued')
+    const ineligible = await call('preview_batch', { batchId: batch.id, ids: [direct.id, canceled.id, interrupted.id] })
+    assert.deepEqual(ineligible.ids, [])
+    assert.equal(ineligible.skipped, 3)
+    assert.ok(requests.every(({ path }) => path !== '/interrupt.zip'))
+    await call('cancel_job', { id: canceling.id })
+    assert.equal((await job(canceled.id, (entry) => entry.state === 'canceled')).filename, null)
+    const retryable = await call('preview_batch', { batchId: batch.id, ids: [canceled.id] })
+    assert.equal(retryable.knownBytes, payload.length)
+    assert.equal(retryable.unknownCount, 0)
+    const stopping = await job(interrupted.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
+    app.requestClose()
+    await textAppears(app, 'dialog[open] h2', 'Stop downloads and exit?')
+    await click(app, 'Keep Stow open')
+    await job(interrupted.id, (entry) => entry.state === 'downloading')
+    app.requestClose()
+    await click(app, 'Stop and exit', true)
+    await app.waitForExit()
+    assert.ok((await readdir(dest)).every((name) => !name.endsWith('.part')))
+    const count = requests.length
+    app = await startDesktop(directory)
+    await job(interrupted.id, (entry) => entry.state === 'interrupted')
+    await delay(700)
+    assert.equal(requests.length, count)
+    assert.equal((await call('batch_detail', { id: batch.id })).batch.completedCount, 3)
+    await click(app, 'Downloads')
+    await click(app, 'Actions for Interrupt')
+    await click(app, 'Retry download')
+    const retry = await job(interrupted.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
+    assert.notEqual(retry.id, stopping.id)
+    assert.equal(requests.length, count + 1)
+    assert.equal((await call('list_jobs')).find(({ id }) => id === stopping.id).state, 'interrupted')
+    await call('cancel_job', { id: retry.id })
+    await job(interrupted.id, (entry) => entry.id === retry.id && entry.state === 'canceled')
+    await call('rename_link', { id: direct.id, label: 'Renamed direct link' })
+    await call('remove_link', { id: direct.id })
+    assert.deepEqual(await readFile(join(dest, completed.filename)), payload)
+    await click(app, 'Completed')
+    await textAppears(app, '.transfer-row', 'Link removed')
+    await unlink(join(dest, completed.filename))
+    await click(app, 'Refresh files')
+    await textAppears(app, '.transfer-row', 'File missing')
+    assert.equal((await call('list_jobs')).find(({ id }) => id === completed.id).state, 'completed')
+  } finally {
+    await app?.stop()
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
+  }
+})

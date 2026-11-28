@@ -1,0 +1,111 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod bulk;
+mod commands;
+mod desktop_commands;
+mod fault;
+mod library;
+mod link;
+mod transfer_commands;
+mod transfers;
+
+use std::sync::Arc;
+
+use tauri::{Emitter, Manager, WindowEvent};
+
+fn main() {
+    let context = tauri::generate_context!();
+    #[cfg(all(windows, debug_assertions))]
+    let context = desktop_test_context(context);
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let library = commands::open_library(app);
+            if let (Ok(library), Some(window)) = (&library, app.get_webview_window("main"))
+                && let Ok(settings) = library.settings()
+            {
+                commands::apply_chrome_theme(&window, settings.theme);
+            }
+            let transfers = library
+                .as_ref()
+                .map_err(|error| *error)
+                .and_then(|library| {
+                    transfers::Transfers::open(
+                        Arc::clone(library),
+                        transfer_commands::default_directory(app),
+                    )
+                });
+            app.manage(transfer_commands::TransferState(transfers));
+            app.manage(commands::LibraryState(library));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::list_batches,
+            commands::create_batch,
+            commands::rename_batch,
+            commands::delete_batch,
+            commands::batch_detail,
+            commands::add_link,
+            commands::rename_link,
+            commands::remove_link,
+            commands::move_link,
+            commands::original_url,
+            commands::open_link,
+            commands::get_settings,
+            commands::update_preferences,
+            transfer_commands::list_jobs,
+            transfer_commands::start_item,
+            transfer_commands::preview_batch,
+            transfer_commands::start_batch,
+            transfer_commands::pause_job,
+            transfer_commands::resume_job,
+            transfer_commands::cancel_job,
+            transfer_commands::stop_and_exit,
+            desktop_commands::preview_paste,
+            desktop_commands::save_paste,
+            desktop_commands::choose_download_folder,
+            desktop_commands::update_concurrency,
+            desktop_commands::open_downloaded_file,
+            desktop_commands::reveal_downloaded_file,
+        ])
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window
+                    .try_state::<transfer_commands::TransferState>()
+                    .is_some_and(|state| state.get().is_ok_and(|transfers| transfers.has_work()))
+            {
+                api.prevent_close();
+                let _ = window.emit("stow-close-requested", ());
+            }
+        })
+        .run(context)
+        .expect("could not start Stow");
+}
+
+#[cfg(all(windows, debug_assertions))]
+fn desktop_test_context(mut context: tauri::Context<tauri::Wry>) -> tauri::Context<tauri::Wry> {
+    if std::env::var_os("STOW_TEST_DATA_DIR").is_some()
+        && let Some(profile) = std::env::var_os("STOW_TEST_WEBVIEW_DIR")
+        && let Some(port) = std::env::var("STOW_TEST_DEVTOOLS_PORT")
+            .ok()
+            .and_then(|port| port.parse::<std::num::NonZeroU16>().ok())
+        && let Some(window) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|window| window.label == "main")
+    {
+        // WebView2 can discard DevTools environment arguments on elevated CI runners.
+        window.data_directory = Some(profile.into());
+        window.additional_browser_args = Some(format!(
+            "{} --remote-debugging-address=127.0.0.1 --remote-debugging-port={port}",
+            window
+                .additional_browser_args
+                .as_deref()
+                .unwrap_or_default()
+        ));
+    }
+    context
+}

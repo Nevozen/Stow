@@ -1,10 +1,10 @@
 # Stow — Technical Architecture and Development Plan
 
-Status: proposed | Implementation authority: PRODUCT.md and DESIGN.md; engineering and delivery policy: AGENTS.md. If a requirement is inconsistent, resolve it explicitly without weakening safety, quality or user intent. Update this plan as actual implementation decisions change. No milestone is marked complete until verified.
+Implementation authority: PRODUCT.md and DESIGN.md; engineering and delivery policy: AGENTS.md. If a requirement is inconsistent, resolve it explicitly without weakening safety, quality or user intent. Update this plan as actual implementation decisions change. No milestone is marked complete until verified.
 
 ## 1. Technical direction
 
-A Windows-first, local-first desktop application, not a hosted SaaS. Prefer Tauri 2, React + TypeScript + Vite, Tailwind CSS or a small token-based stylesheet, SQLite via the Rust backend, and a managed aria2 sidecar for direct HTTP(S) transfer. These are proposed choices for a new repository, not claims about installed versions. Verify compatible stable versions, packaging, and dependencies in the implementation environment; preserve an established stack if the repo is already initialized and document justified deviations.
+A Windows-first, local-first desktop application, not a hosted SaaS. The implementation uses Tauri 2, React + TypeScript + Vite, a small token-based stylesheet, SQLite via the Rust backend, and an in-process HTTP adapter. On Windows the adapter uses the OS TLS stack.
 
 - Use one package manager (npm by default for a new repo); commit its lockfile and Cargo.lock. No unnecessary monorepo, microservices, Docker, authentication, external database or server deployment.
 - Use Rust for filesystem, persistence, URL validation, transfer coordination, secure IPC and engine lifecycle. Frontend invokes typed, narrow application commands; no generic shell execution or direct arbitrary SQL from renderer.
@@ -78,9 +78,9 @@ Provide typed operations for list/create/rename/delete batches; list/add/rename/
 
 Implement an internal engine interface with submit, inspect, pause, resume, cancel, shutdown and capabilities. Test with a fake engine ONLY in tests. Production uses a real engine; engine unavailable is an explicit error.
 
-Proposed first engine: aria2 managed child process, preferably packaged as a pinned, verified sidecar for Windows. Review upstream license, binary redistribution terms, transitive licenses, checksums, provenance and compatible packaging before bundling. Include required notices/source-offer obligations if applicable. Do not copy reference apps' code. If distributing aria2 or the proposed sidecar is blocked, document the blocker; keep the collection layer functional and choose a justified alternative or explicitly documented local prerequisite, not an unreviewed binary download. Do not install arbitrary system software or silently fetch executables.
+Stow initially uses Reqwest directly rather than distributing an aria2 binary. This avoids sidecar redistribution and RPC setup, lets Stow inspect the response before writing it, and uses Windows certificate trust. The app queue is the only scheduler. It supports in-session resume only when the server advertises byte ranges and returns a matching strong ETag and Content-Range. Restarted or interrupted attempts require explicit retry from zero. A future sidecar would require a provenance, license, and redistribution review before bundling.
 
-- Restrict engine to HTTP/HTTPS; no torrent, magnet, metalink, browser cookies or unauthenticated RPC exposure. Bind RPC to loopback only, use unpredictable per-session RPC secret, restricted capabilities, no renderer access, no secret in logs. Ensure ownership of the spawned process; never kill unrelated aria2 instances. Do not enable automatic session restore/startup transfers.
+- Restrict engine to HTTP/HTTPS; no torrent, magnet, metalink, browser cookies, renderer HTTP access, or RPC listener. Do not enable automatic session restore/startup transfers.
 - Queue and concurrency managed by app or one clearly identified engine authority; avoid conflicting schedulers. State transitions: queued -> downloading -> completed/failed/interrupted/canceled, downloading <-> paused as supported, queued -> canceled; unsupported destination/landing page -> requires_browser. Validate transitions and ignore late events for terminal/obsolete attempts. Explicit resume/retry only after restart.
 - URL/host policy: parse HTTP/HTTPS with a robust URL library, reject embedded credentials, never dispatch known share/landing links as direct files without a verified supported resolver. Direct transfer checks only after user starts download (including redirects); restrict redirect schemes, preserve TLS validation, do not pass privileged headers to new origins. Handle obvious HTML/login/error content conservatively; report unsupported and clean up only app-owned partial artifacts. Content-Type/Disposition and filename checks are hints, not a universal file detector. Unknown links should fail safely rather than falsely complete. User can always explicitly open supported HTTP(S) URLs in default browser.
 - Resolve destination under chosen directory; sanitize remote filename suggestions, platform reserved names, traversal, separators and length. Use collision-safe filenames, engine no-overwrite options and race-safe creation where possible; guard symlink/reparse-point escapes. Verify result path exists, is within intended directory and is an expected file before reporting completion. Keep partial files distinct. Cancel does not delete unrelated files. Explicit user action needed to open file; no auto-execute.
@@ -90,27 +90,32 @@ Proposed first engine: aria2 managed child process, preferably packaged as a pin
 
 Execute incrementally in order. Each milestone should be a working, independently testable unit with real commits according to AGENTS.md; examples below are illustrative, not a quota. Do not commit incomplete features as if they worked. If a capability is blocked, finish independent safe work and report the exact blocker. Track actual status in this file only when verified.
 
-### M0 — Foundation [ ]
+### M0 — Foundation [x]
 - Inspect existing repo and permissions, determine integration branch; scaffold only if needed. Configure Tauri desktop shell, compatible stable dependencies, lockfiles, lint/typecheck/test/build scripts, Rust formatting/checks, CI as appropriate. Ensure secrets/build artifacts ignored. Document development prerequisites, Windows target, run commands.
 - Minimal shell/theme and navigation may be staged here; unavailable sections are not represented as working features.
 - Gate: app launches in available desktop environment, frontend and Rust checks pass or exact blockers recorded. Example: `chore(app): Initialize desktop application`.
+- Verified: Windows MSVC CI passed the foundation checks and standalone release build. A Windows x86-64 GNU build later launched under WebView2 and ran the local HTTP desktop fixture.
 
-### M1 — Persistent library [ ]
+### M1 — Persistent library [x]
 - SQLite migrations, batch/item/settings repositories and commands, counter, URL validation, duplicate handling, unit/integration tests with temporary database.
 - Implement overview, create/rename/delete, detail, add link/save offline, edit label, copy/open/remove, reordering and persistence. Add light/dark/system theme, list/grid, selection, search and empty/error states.
 - Gate: offline add triggers no host traffic or job; reload/restart preserves data; list/grid parity. Examples: `feat(batches): Add persistent batch library`, `feat(batches): Add link organization and view controls`.
+- Verified: MSVC CI passed lint, typecheck, production build, Clippy and seven library tests. The corrected local WebView2 test passed keyboard dialog flows, five offline saves with zero loopback connections, duplicate handling, list/card selection, and recovery of names, order, theme and layout after restarting.
 
-### M2 — Real downloads [ ]
-- Engine interface and production adapter; sidecar/prerequisite setup, queue state machine and persistence. Single download, explicit Download now, confirmed selected/all, supported pause/resume, cancel/retry, collision-safe output, fallback for share links.
+### M2 — Real downloads [x]
+- Engine interface and production HTTP adapter, queue state machine and persistence. Single download, explicit Download now, confirmed selected/all, supported pause/resume, cancel/retry, collision-safe output, fallback for share links.
 - Gate: local controlled HTTP fixture proves real bytes on disk, actual state/progress, failure/cancel/restart behavior, duplicate job prevention, unsupported HTML rejection. Examples: `feat(downloads): Integrate direct file transfer engine`, `feat(downloads): Add selective batch queue`.
+- Verified: The Windows GNU Rust suite and desktop HTTP fixture passed: actual bytes, a collision, progress, same-session resume, cancellation, failure, HTML fallback, and no request on restart. Transfer actions are wired in batch detail.
 
-### M3 — Transfer UI and settings [ ]
+### M3 — Transfer UI and settings [x]
 - Downloads, Completed, missing-file indication, reveal/open, history handling, concurrency and directory settings, close/restart behavior. Bulk paste with validation/duplicate preview. UI polish and accessibility. Only expose speed limit if actually supported.
 - Gate: full product flows in real desktop app where possible; settings persist. Example: `feat(settings): Add persistent download preferences`.
+- Verified: 13 Rust tests and both native WebView2 smoke tests passed. They cover offline bulk review, layout/theme/concurrency persistence, directory validation and persistence, visible transfer progress and completion history, missing-file status, and choosing to stay or stop on close. The tests do not launch a browser or external file handler.
 
-### M4 — MVP hardening and delivery [ ]
+### M4 — MVP hardening and delivery [x]
 - Review security, error handling, edge cases, accessibility, UI at different widths, both themes. Check licenses, build/install packaging, version metadata, README actual features and limitations. Test Windows artifact on Windows if possible; do not claim verified on unsupported host. CI should exercise real relevant checks on PRs, including Windows target build where feasible; no publishing/releases/deployment without approval.
 - Gate: relevant full validation, actual desktop smoke test and package build where available, no fake functionality. Report every blocked test. Example: `test(app): Cover offline collection and transfer lifecycle`.
+- Verified locally on Windows x64: frontend checks, Rust formatting and Clippy, 15 Rust tests, two native WebView2 tests, and an unsigned NSIS debug bundle (zlib). The desktop tests cover unknown totals, queue limits, partial-file cleanup, and explicit retry after restart. Light and dark layouts were inspected at normal and narrow sizes. The installer was built, not installed. The final Windows MSVC and release-package checks remain PR merge gates.
 
 ### Later — not in initial MVP
 Opt-in size resolution, data-budget planning, scheduling, authorized provider integrations, clipboard/browser integration, additional OS verification. Do not implement before MVP gates unless user explicitly changes scope.

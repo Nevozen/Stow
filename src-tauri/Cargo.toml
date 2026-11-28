@@ -1,0 +1,27 @@
+[package]
+name = "stow"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+description = "A local-first, batch-first download manager"
+
+[build-dependencies]
+tauri-build = { version = "2.7.6", features = [] }
+
+[dependencies]
+dunce = "1"
+percent-encoding = "2.3.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "cache"] }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2.12.7", default-features = false, features = ["wry", "compression", "common-controls-v6"] }
+tauri-plugin-dialog = "2.8.4"
+tauri-plugin-opener = "2.7.3"
+tempfile = "3.27"
+tokio = { version = "1", features = ["macros", "sync"] }
+url = "2.5.9"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
