@@ -1,0 +1,91 @@
+import { Pause, Play, RotateCw, X } from 'lucide-react'
+import { Actions, IconButton } from '../../components/controls.tsx'
+import type { Action } from '../../components/controls.tsx'
+import { formatBytes, formatEta, formatSpeed } from '../../lib/format.ts'
+import { nonterminal } from '../../lib/transfers.ts'
+import type { Job } from '../../lib/transfers.ts'
+import { FileTile } from './transferUi.tsx'
+
+export interface RowHandlers {
+  menu: (job: Job) => Action[]
+  canRetry: (job: Job) => boolean
+  onPause: (job: Job) => void
+  onResume: (job: Job) => void
+  onRetry: (job: Job) => void
+  onCancel: (job: Job) => void
+}
+
+export function progressText(job: Job): string {
+  const downloaded = formatBytes(job.downloadedBytes)
+  if (job.state === 'downloading') {
+    const parts = [job.totalBytes !== null ? `${downloaded} of ${formatBytes(job.totalBytes)}` : downloaded]
+    const speed = job.speedBytes ?? 0
+    if (speed > 0) parts.push(formatSpeed(speed))
+    if (speed > 0 && job.totalBytes !== null && job.totalBytes > job.downloadedBytes) {
+      parts.push(`${formatEta((job.totalBytes - job.downloadedBytes) / speed)} left`)
+    }
+    return parts.join(' · ')
+  }
+  if (job.state === 'paused') {
+    if (job.source === 'browser') return 'Resume in your browser.'
+    if (!job.resumable) return 'Paused · Resume restarts from the beginning'
+    const bytes = job.totalBytes !== null ? `${downloaded} of ${formatBytes(job.totalBytes)}` : downloaded
+    return `Paused · ${bytes}`
+  }
+  if (job.state === 'queued') return 'Queued'
+  if (job.state === 'failed' || job.state === 'interrupted') return job.message ?? ''
+  if (job.state === 'requires_browser') return job.message ?? 'Continue in your browser to download this file.'
+  return ''
+}
+
+export function TransferRow({ job, handlers }: { job: Job; handlers: RowHandlers }) {
+  const name = job.filename ?? job.label
+  const menu = handlers.menu(job)
+  const status = progressText(job)
+  const failing = job.state === 'failed' || job.state === 'interrupted' || job.state === 'requires_browser'
+  return (
+    <li className="transfer-row" key={job.id}>
+      <FileTile name={name} />
+      <div className="transfer-description">
+        <div className="transfer-title">
+          <span className="truncate" title={name}>{name}</span>
+        </div>
+        <p className="small muted truncate" title={job.filename ? `${job.label} - ${job.host}` : job.host}>
+          {job.filename && job.filename !== job.label && <>{job.label} &middot; </>}{job.host}
+          {job.source === 'browser' && <> &middot; Browser handoff</>}
+          {!job.itemId && <> &middot; Link removed</>}
+        </p>
+        {(job.state === 'downloading' || job.state === 'paused') && (
+          <progress className={job.state === 'paused' ? 'paused' : undefined}
+            aria-label={`Progress for ${job.label}`}
+            value={job.totalBytes === null ? undefined : job.downloadedBytes}
+            max={job.totalBytes ?? undefined} />
+        )}
+        {status && <p className={`small numbers ${failing ? 'danger-text' : 'muted'}`}>{status}</p>}
+      </div>
+      <div className="row-actions">
+        {job.canPause && (
+          <IconButton className="round" label={`Pause ${job.label}`} onClick={() => handlers.onPause(job)}>
+            <Pause size={15} aria-hidden="true" />
+          </IconButton>
+        )}
+        {job.state === 'paused' && job.source === 'http' && (
+          <IconButton className="round" label={`Resume ${job.label}`} onClick={() => handlers.onResume(job)}>
+            <Play size={15} aria-hidden="true" />
+          </IconButton>
+        )}
+        {handlers.canRetry(job) && (
+          <IconButton className="round" label={`Retry ${job.label}`} onClick={() => handlers.onRetry(job)}>
+            <RotateCw size={15} aria-hidden="true" />
+          </IconButton>
+        )}
+        {nonterminal(job) && (
+          <IconButton className="round" label={`Cancel ${job.label}`} onClick={() => handlers.onCancel(job)}>
+            <X size={15} aria-hidden="true" />
+          </IconButton>
+        )}
+        {menu.length > 0 && <Actions label={`Actions for ${job.label}`} items={menu} />}
+      </div>
+    </li>
+  )
+}

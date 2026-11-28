@@ -1,19 +1,30 @@
 :root {
   color-scheme: light dark;
-  --canvas: light-dark(#fafafa, #17181a);
-  --surface: light-dark(#fff, #1e2023);
-  --sidebar: light-dark(#f4f5f6, #1b1d20);
-  --border: light-dark(#e1e3e6, #35383d);
-  --foreground: light-dark(#1d2127, #f0f1f3);
-  --muted: light-dark(#606770, #a8aeb7);
-  --primary: light-dark(#345fc4, #91acff);
-  --on-primary: light-dark(#fff, #121a30);
-  --accent-surface: light-dark(#e8edf7, #293347);
-  --hover: light-dark(#edf0f3, #25282d);
-  --success: light-dark(#237044, #75c998);
-  --warning: light-dark(#925b14, #e8b86e);
-  --danger: light-dark(#b42336, #ff9ba5);
-  font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
+  --canvas: light-dark(#f2f2f7, #000000);
+  --surface: light-dark(#ffffff, #1c1c1e);
+  --elevated: light-dark(#ffffff, #2c2c2e);
+  --sidebar: light-dark(#f2f2f7, #1c1c1e);
+  --border: light-dark(rgba(60, 60, 67, .18), rgba(84, 84, 88, .6));
+  --separator: var(--border);
+  --foreground: light-dark(#000000, #ffffff);
+  --muted: light-dark(rgba(60, 60, 67, .6), rgba(235, 235, 245, .6));
+  --fill: light-dark(rgba(120, 120, 128, .12), rgba(120, 120, 128, .24));
+  --fill-strong: light-dark(rgba(120, 120, 128, .2), rgba(120, 120, 128, .36));
+  --hover: var(--fill);
+  --primary: light-dark(#007aff, #0a84ff);
+  --on-primary: #ffffff;
+  --primary-tint: light-dark(rgba(0, 122, 255, .12), rgba(10, 132, 255, .28));
+  --accent-surface: var(--primary-tint);
+  --success: light-dark(#34c759, #30d158);
+  --warning: light-dark(#ff9500, #ff9f0a);
+  --danger: light-dark(#ff3b30, #ff453a);
+  --danger-tint: light-dark(rgba(255, 59, 48, .12), rgba(255, 69, 58, .24));
+  --radius-control: 8px;
+  --radius-group: 12px;
+  --radius-pill: 999px;
+  --shadow-overlay: 0 8px 28px light-dark(rgba(0, 0, 0, .12), rgba(0, 0, 0, .5));
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   background: var(--canvas);
   color: var(--foreground);
 }
@@ -27,7 +38,7 @@ button, input, select, textarea { font: inherit; }
 button { color: inherit; }
 svg { flex-shrink: 0; }
 h1, h2, p { margin: 0; }
-h1 { font-size: 23px; font-weight: 600; line-height: 1.25; }
+h1 { font-size: 27px; font-weight: 700; line-height: 1.2; letter-spacing: -.02em; }
 h2 { font-size: 16px; font-weight: 600; }
 :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 
@@ -51,9 +62,9 @@ h2 { font-size: 16px; font-weight: 600; }
 .wordmark {
   padding: 0 12px;
   margin-bottom: 24px;
-  font-size: 19px;
-  font-weight: 650;
-  letter-spacing: -0.05em;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
 }
 
 .nav-item {
@@ -64,20 +75,42 @@ h2 { font-size: 16px; font-weight: 600; }
   min-height: 36px;
   padding: 6px 12px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: transparent;
-  color: var(--muted);
+  color: var(--foreground);
   text-align: left;
 }
 
+.nav-item svg { color: var(--muted); }
+
 .nav-item[aria-current="page"] {
-  background: var(--accent-surface);
-  color: var(--foreground);
+  background: var(--primary-tint);
+  color: var(--primary);
   font-weight: 600;
 }
 
-.nav-item[aria-current="page"] svg { color: var(--primary); }
+.nav-count {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--fill);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.nav-item[aria-current="page"] .nav-count { background: var(--primary); color: #fff; }
+
 .sidebar-foot { margin: auto 12px 0; padding-top: 16px; color: var(--muted); }
+.sidebar-speed {
+  margin: auto 0 0;
+  padding: 10px 12px 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
 
 .main-pane { min-width: 0; overflow: auto; padding: 24px; }
 
@@ -85,7 +118,8 @@ h2 { font-size: 16px; font-weight: 600; }
   display: flex;
   align-items: start;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   margin-bottom: 16px;
 }
 

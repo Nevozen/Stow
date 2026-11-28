@@ -8,6 +8,7 @@ import { Overview } from '../features/batches/Overview.tsx'
 import { BrowserOffer } from '../features/downloads/BrowserHandoff.tsx'
 import { TransferPages } from '../features/downloads/TransferPages.tsx'
 import { Preferences } from '../features/settings/Preferences.tsx'
+import { formatSpeed } from '../lib/format.ts'
 import { library } from '../lib/library.ts'
 import type { Settings } from '../lib/models.ts'
 import { nonterminal, transfers } from '../lib/transfers.ts'
@@ -24,6 +25,8 @@ export function App() {
   const [exitRequested, setExitRequested] = useState(false)
   const [browserOffer, setBrowserOffer] = useState<BrowserPrompt>()
   const active = jobs?.some(nonterminal) ?? false
+  const activeCount = jobs?.filter((job) => nonterminal(job) && job.state !== 'requires_browser').length ?? 0
+  const downSpeed = jobs?.reduce((sum, job) => sum + (job.state === 'downloading' ? job.speedBytes ?? 0 : 0), 0) ?? 0
   const completions = jobs?.filter((job) => job.state === 'completed').length ?? 0
   const pane = useRef<HTMLElement>(null)
 
@@ -77,21 +80,23 @@ export function App() {
       <aside className="sidebar">
         <div className="wordmark">Stow</div>
         <nav aria-label="Workspace">
-          <button type="button" className="nav-item" aria-current={page.type === 'overview' || page.type === 'batch' ? 'page' : undefined} onClick={overview}>
+          <button type="button" className="nav-item" aria-label="Batches" aria-current={page.type === 'overview' || page.type === 'batch' ? 'page' : undefined} onClick={overview}>
             <Layers size={17} aria-hidden="true" /> Batches
           </button>
-          <button type="button" className="nav-item" aria-current={page.type === 'downloads' ? 'page' : undefined} onClick={() => go({ type: 'downloads' })}>
+          <button type="button" className="nav-item" aria-label="Downloads" aria-current={page.type === 'downloads' ? 'page' : undefined} onClick={() => go({ type: 'downloads' })}>
             <Download size={17} aria-hidden="true" /> Downloads
+            {activeCount > 0 && <span className="nav-count" aria-hidden="true">{activeCount}</span>}
           </button>
-          <button type="button" className="nav-item" aria-current={page.type === 'completed' ? 'page' : undefined} onClick={() => go({ type: 'completed' })}>
+          <button type="button" className="nav-item" aria-label="Completed" aria-current={page.type === 'completed' ? 'page' : undefined} onClick={() => go({ type: 'completed' })}>
             <Archive size={17} aria-hidden="true" /> Completed
           </button>
         </nav>
         <nav className="bottom-nav" aria-label="Preferences">
-          <button type="button" className="nav-item" aria-current={page.type === 'settings' ? 'page' : undefined} onClick={() => go({ type: 'settings' })}>
+          <button type="button" className="nav-item" aria-label="Settings" aria-current={page.type === 'settings' ? 'page' : undefined} onClick={() => go({ type: 'settings' })}>
             <SettingsIcon size={17} aria-hidden="true" /> Settings
           </button>
         </nav>
+        {downSpeed > 0 && <p className="sidebar-speed">↓ {formatSpeed(downSpeed)}</p>}
       </aside>
       <main className="main-pane" ref={pane}>
         {!settings ? <>
@@ -107,9 +112,12 @@ export function App() {
         ) : page.type === 'settings' ? (
           <Preferences settings={settings} version={version} onChange={savePreferences}
             onChooseDirectory={async (useDefault) => setSettings(await library.chooseDirectory(useDefault))}
-            onConcurrency={async (value) => { setSettings(await library.updateConcurrency(value)); await refreshJobs() }} />
+            onConcurrency={async (value) => { setSettings(await library.updateConcurrency(value)); await refreshJobs() }}
+            onSpeedLimit={async (value) => setSettings(await transfers.updateSpeedLimit(value))} />
         ) : page.type === 'downloads' || page.type === 'completed' ? (
-          <TransferPages key={page.type} completedPage={page.type === 'completed'} jobs={jobs} error={transferError} refresh={refreshJobs} />
+          <TransferPages key={page.type} completedPage={page.type === 'completed'} jobs={jobs} error={transferError}
+            refresh={refreshJobs} settings={settings}
+            onSpeedLimit={async (value) => setSettings(await transfers.updateSpeedLimit(value))} />
         ) : (
           <Overview completions={completions} open={(id, rename = false) => go({ type: 'batch', id, rename })} />
         )}

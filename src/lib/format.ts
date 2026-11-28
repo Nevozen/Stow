@@ -15,3 +15,32 @@ export function formatBytes(bytes: number): string {
   }
   return `${number.format(bytes)} ${units[unit]}`
 }
+
+export const formatSpeed = (bytesPerSecond: number) => `${formatBytes(bytesPerSecond)}/s`
+
+export function formatEta(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds))
+  if (total < 60) return `${total} s`
+  const minutes = Math.floor(total / 60)
+  if (minutes < 60) return `${minutes} min`
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+}
+
+export type FileKind = 'archive' | 'video' | 'audio' | 'image' | 'document' | 'program' | 'other'
+
+const KIND_EXTENSIONS: Record<Exclude<FileKind, 'other'>, string[]> = {
+  archive: ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'zst', 'iso', 'cab'],
+  video: ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', 'm4v', 'mpg', 'mpeg', 'ts'],
+  audio: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'opus', 'm4a', 'wma', 'aiff'],
+  image: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'tiff', 'svg', 'ico', 'heic', 'heif'],
+  document: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'rtf', 'odt', 'ods', 'odp', 'csv', 'md', 'epub'],
+  program: ['exe', 'msi', 'msix', 'appx', 'appimage', 'dmg', 'deb', 'rpm', 'pkg', 'bat', 'ps1', 'cmd', 'com', 'scr'],
+}
+
+export function fileKind(name: string): FileKind {
+  const extension = /\.([a-z0-9]{1,10})$/i.exec(name.trim())?.[1]?.toLowerCase() ?? ''
+  for (const [kind, extensions] of Object.entries(KIND_EXTENSIONS)) {
+    if (extensions.includes(extension)) return kind as FileKind
+  }
+  return 'other'
+}

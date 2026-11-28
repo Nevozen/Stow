@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import type { Settings } from './models.ts'
 
 export type JobState = 'queued' | 'downloading' | 'paused' | 'completed' | 'failed' | 'canceled' | 'interrupted' | 'requires_browser'
 export type Intent = 'start' | 'retry' | 'redownload'
@@ -17,6 +18,8 @@ export interface Job {
   createdAt: string
   finishedAt: string | null
   canPause: boolean
+  resumable: boolean
+  speedBytes: number | null
   missing: boolean
 }
 
@@ -49,7 +52,12 @@ export const transfers = {
   startBatch: (batchId: string, ids: string[]) => invoke<Enqueued>('start_batch', { batchId, ids }),
   pause: (id: string) => invoke<void>('pause_job', { id }),
   resume: (id: string) => invoke<void>('resume_job', { id }),
+  pauseAll: () => invoke<number>('pause_all'),
+  resumeAll: () => invoke<number>('resume_all'),
+  clear: (ids: string[]) => invoke<number>('clear_jobs', { ids }),
   cancel: (id: string) => invoke<void>('cancel_job', { id }),
+  openFolder: () => invoke<void>('open_download_folder'),
+  updateSpeedLimit: (value: number | null) => invoke<Settings>('update_speed_limit', { value }),
   stopAndExit: () => invoke<void>('stop_and_exit'),
   openFile: (id: string) => invoke<void>('open_downloaded_file', { id }),
   reveal: (id: string) => invoke<void>('reveal_downloaded_file', { id }),

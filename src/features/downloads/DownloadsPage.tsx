@@ -1,0 +1,255 @@
+import { Ban, Download, FolderOpen, Gauge, PauseCircle, PlayCircle, Trash2 } from 'lucide-react'
+import { useId, useRef, useState } from 'react'
+import { Confirm } from '../../components/Confirm.tsx'
+import { EmptyState, IconButton, SearchBox, SegmentedControl } from '../../components/controls.tsx'
+import type { Action } from '../../components/controls.tsx'
+import { formatSpeed } from '../../lib/format.ts'
+import { faultMessage, library } from '../../lib/library.ts'
+import type { Settings } from '../../lib/models.ts'
+import { itemJobs, transfers } from '../../lib/transfers.ts'
+import type { Job } from '../../lib/transfers.ts'
+import { BrowserFallback } from './BrowserHandoff.tsx'
+import { TransferRow } from './TransferRow.tsx'
+import type { RowHandlers } from './TransferRow.tsx'
+import { CustomLimit, PauseRestart, SPEED_PRESETS, needsPauseConfirm, stopped } from './transferUi.tsx'
+
+type Filter = 'all' | 'active' | 'paused' | 'stopped'
+
+type Confirmation =
+  | { kind: 'cancel'; job: Job }
+  | { kind: 'pause'; job: Job }
+  | { kind: 'pauseAll'; restarting: number }
+  | { kind: 'clear'; count: number }
+
+export interface DownloadPageProps {
+  jobs: Job[] | null
+  error: string
+  refresh: () => Promise<void>
+  settings: Settings
+  onSpeedLimit: (value: number | null) => Promise<void>
+}
+
+export function useRunner(refresh: () => Promise<void>) {
+  const [notice, setNotice] = useState('')
+  const [problem, setProblem] = useState('')
+  async function run(action: () => Promise<unknown>, message = '') {
+    setProblem('')
+    setNotice('')
+    try {
+      await action()
+      await refresh()
+      if (message) setNotice(message)
+    } catch (error) {
+      setProblem(faultMessage(error))
+    }
+  }
+  return { notice, problem, run, setNotice, setProblem }
+}
+
+const FILTERS: readonly { value: Filter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'active', label: 'Active' },
+  { value: 'paused', label: 'Paused' },
+  { value: 'stopped', label: 'Stopped' },
+]
+
+export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: DownloadPageProps) {
+  const { notice, problem, run, setNotice, setProblem } = useRunner(refresh)
+  const [filter, setFilter] = useState<Filter>('all')
+  const [search, setSearch] = useState('')
+  const [confirm, setConfirm] = useState<Confirmation>()
+  const [browser, setBrowser] = useState<Job>()
+  const [limitBusy, setLimitBusy] = useState(false)
+  const { latest, completed } = itemJobs(jobs ?? [])
+
+  const all = (jobs ?? []).filter((job) => job.state !== 'completed')
+  const byState = (states: Filter) =>
+    states === 'all' ? all
+      : states === 'active' ? all.filter((job) => job.state === 'downloading' || job.state === 'queued')
+      : states === 'paused' ? all.filter((job) => job.state === 'paused')
+      : all.filter(stopped)
+  const term = search.trim().toLowerCase()
+  const shown = byState(filter).filter((job) =>
+    !term
+    || (job.filename ?? '').toLowerCase().includes(term)
+    || job.label.toLowerCase().includes(term)
+    || job.host.toLowerCase().includes(term))
+  const downloading = all.filter((job) => job.state === 'downloading')
+  const queued = all.filter((job) => job.state === 'queued')
+  const pausedCount = all.filter((job) => job.state === 'paused' && job.source === 'http').length
+  const pausable = all.filter((job) => job.canPause)
+  const restartCount = pausable.filter(needsPauseConfirm).length
+  const stoppedCount = byState('stopped').length
+  const totalSpeed = downloading.reduce((sum, job) => sum + (job.speedBytes ?? 0), 0)
+
+  const summary = all.length === 0
+    ? 'Transfers you started from your batches.'
+    : [
+        downloading.length > 0 ? `${downloading.length} downloading` : '',
+        queued.length > 0 ? `${queued.length} queued` : '',
+        pausedCount > 0 ? `${pausedCount} paused` : '',
+        totalSpeed > 0 ? formatSpeed(totalSpeed) : '',
+      ].filter(Boolean).join(' · ')
+
+  function menu(job: Job): Action[] {
+    const itemId = job.itemId
+    const items: Action[] = []
+    if (itemId) {
+      items.push(
+        { label: 'Copy link', run: () => void run(async () => navigator.clipboard.writeText(await library.originalUrl(itemId)), 'Link copied.') },
+        { label: 'Open in browser', run: () => void run(() => library.openLink(itemId)) },
+      )
+      if (job.state === 'requires_browser' || (job.source === 'browser' && job.state !== 'completed')) {
+        items.push({ label: 'Download via browser', run: () => setBrowser(job) })
+      }
+    }
+    if (stopped(job)) {
+      items.push({ label: 'Remove from list', danger: true, run: () => void run(() => transfers.clear([job.id])) })
+    }
+    return items
+  }
+
+  const handlers: RowHandlers = {
+    menu,
+    canRetry: (job) =>
+      !!job.itemId && latest.get(job.itemId)?.id === job.id && !completed.has(job.itemId)
+      && (job.state === 'interrupted' || job.state === 'failed'),
+    onPause: (job) =>
+      needsPauseConfirm(job)
+        ? setConfirm({ kind: 'pause', job })
+        : void run(() => transfers.pause(job.id)),
+    onResume: (job) => void run(() => transfers.resume(job.id)),
+    onRetry: (job) => void run(async () => {
+      const result = await transfers.start(job.itemId!, 'retry')
+      if (!result.started) setNotice('This link is no longer eligible for retry.')
+    }),
+    onCancel: (job) => setConfirm({ kind: 'cancel', job }),
+  }
+
+  async function applyLimit(value: number | null) {
+    setLimitBusy(true)
+    try {
+      await onSpeedLimit(value)
+    } catch (problem) {
+      setProblem(faultMessage(problem))
+    } finally {
+      setLimitBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <header className="page-header">
+        <div><h1>Downloads</h1><p>{summary}</p></div>
+        <div className="header-actions">
+          <SpeedLimitPill limit={settings.speedLimit} busy={limitBusy} onApply={applyLimit} />
+          <button type="button" className="button" disabled={pausable.length === 0}
+            onClick={() => restartCount > 0 ? setConfirm({ kind: 'pauseAll', restarting: restartCount }) : void run(() => transfers.pauseAll())}>
+            <PauseCircle size={15} aria-hidden="true" /> Pause all
+          </button>
+          <button type="button" className="button" disabled={pausedCount === 0}
+            onClick={() => void run(() => transfers.resumeAll())}>
+            <PlayCircle size={15} aria-hidden="true" /> Resume all
+          </button>
+          <IconButton label="Open download folder" className="round"
+            onClick={() => void run(() => transfers.openFolder())}>
+            <FolderOpen size={16} aria-hidden="true" />
+          </IconButton>
+          {stoppedCount > 0 && (
+            <button type="button" className="button" onClick={() => setConfirm({ kind: 'clear', count: stoppedCount })}>
+              <Trash2 size={15} aria-hidden="true" /> Clear stopped
+            </button>
+          )}
+        </div>
+      </header>
+      {(error || problem) && <p className="error" role="alert">{problem || error}</p>}
+      {notice && <p className="operation-status" role="status">{notice}</p>}
+      <div className="toolbar transfer-toolbar">
+        <SegmentedControl label="Filter downloads" value={filter} onChange={setFilter}
+          options={FILTERS.map(({ value, label }) => ({
+            value,
+            label: <>{label} <span className="segment-count">{byState(value).length}</span></>,
+          }))} />
+        {all.length > 0 && <SearchBox label="Search downloads" value={search} onChange={setSearch} />}
+      </div>
+      {!jobs && !error && <p className="muted" role="status">Loading transfers...</p>}
+      {jobs && shown.length === 0 && (
+        <EmptyState icon={filter === 'paused' ? <PauseCircle size={22} /> : filter === 'stopped' ? <Ban size={22} /> : <Download size={22} />}
+          title={filter === 'all' ? 'No downloads yet' : filter === 'active' ? 'Nothing active' : filter === 'paused' ? 'Nothing paused' : 'Nothing stopped'}>
+          <p>{
+            term ? 'No transfers match this search.'
+            : filter === 'all' ? 'Start a download from a saved link in Batches.'
+            : filter === 'active' ? 'Queued and running transfers appear here.'
+            : filter === 'paused' ? 'Paused transfers appear here.'
+            : 'Failed, canceled, and interrupted transfers appear here.'
+          }</p>
+        </EmptyState>
+      )}
+      {shown.length > 0 && (
+        <ul className="transfer-group">
+          {shown.map((job) => <TransferRow key={job.id} job={job} handlers={handlers} />)}
+        </ul>
+      )}
+      {browser?.itemId && <BrowserFallback itemId={browser.itemId} label={browser.label}
+        onOpen={() => setNotice('Waiting for a matching browser download.')} onClose={() => setBrowser(undefined)} />}
+      {confirm?.kind === 'cancel' && (
+        <Confirm title="Cancel download?" action="Cancel download" danger
+          onClose={() => setConfirm(undefined)}
+          onConfirm={async () => { await transfers.cancel(confirm.job.id); await refresh() }}>
+          <p>Discard this partial download? The saved link and previous files stay in place.</p>
+        </Confirm>
+      )}
+      {confirm?.kind === 'pause' && (
+        <PauseRestart job={confirm.job} onClose={() => setConfirm(undefined)}
+          onConfirm={async () => { await transfers.pause(confirm.job.id); await refresh() }} />
+      )}
+      {confirm?.kind === 'pauseAll' && (
+        <Confirm title="Pause all downloads?" action="Pause all" dismiss="Keep downloading"
+          onClose={() => setConfirm(undefined)}
+          onConfirm={async () => { await transfers.pauseAll(); await refresh() }}>
+          <p><strong>{confirm.restarting === 1 ? 'One download' : `${confirm.restarting} downloads`}</strong>
+            {' '}can&apos;t resume and will restart from the beginning.</p>
+        </Confirm>
+      )}
+      {confirm?.kind === 'clear' && (
+        <Confirm title="Remove stopped transfers?" action="Remove from list" danger
+          onClose={() => setConfirm(undefined)}
+          onConfirm={async () => { await transfers.clear(byState('stopped').map((job) => job.id)); await refresh() }}>
+          <p>Remove {confirm.count === 1 ? '1 stopped transfer' : `${confirm.count} stopped transfers`} from the list? Downloaded files and saved links stay in place.</p>
+        </Confirm>
+      )}
+    </>
+  )
+}
+
+function SpeedLimitPill({ limit, busy, onApply }: {
+  limit: number | null
+  busy: boolean
+  onApply: (value: number | null) => Promise<void>
+}) {
+  const id = useId()
+  const popover = useRef<HTMLDivElement>(null)
+  async function apply(value: number | null) {
+    await onApply(value)
+    popover.current?.hidePopover()
+  }
+  const options = [{ label: 'Unlimited', value: null }, ...SPEED_PRESETS.map((preset) => ({ label: preset.label, value: preset.value }))]
+  return (
+    <>
+      <button type="button" className="button speed-pill" popoverTarget={id} disabled={busy}
+        aria-label="Download speed limit" title="Download speed limit">
+        <Gauge size={15} aria-hidden="true" /> {limit === null ? 'Unlimited' : formatSpeed(limit)}
+      </button>
+      <div ref={popover} id={id} className="menu-panel speed-panel" popover="auto" role="group" aria-label="Speed limit">
+        {options.map((option) => (
+          <button key={option.label} type="button" disabled={busy}
+            className={option.value === limit ? 'selected' : undefined}
+            onClick={() => void apply(option.value)}>
+            {option.label}
+          </button>
+        ))}
+        <CustomLimit busy={busy} onApply={(value) => apply(value)} />
+      </div>
+    </>
+  )
+}

@@ -11,6 +11,7 @@ import { itemJobs, nonterminal, stateLabel, transfers } from '../../lib/transfer
 import type { Intent, Job, Preview } from '../../lib/transfers.ts'
 import { useLoad } from '../../lib/useLoad.ts'
 import { BrowserFallback } from '../downloads/BrowserHandoff.tsx'
+import { PauseRestart, needsPauseConfirm } from '../downloads/transferUi.tsx'
 import { AddLink, RenameLink } from './LinkDialogs.tsx'
 import { BulkPaste } from './BulkPaste.tsx'
 
@@ -47,7 +48,7 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
 }) {
   const { batch, items } = detail
   const [renaming, setRenaming] = useState(renameInitially)
-  const [modal, setModal] = useState<'add' | 'bulk' | 'delete' | { edit: Item } | { remove: Item } | { cancel: Job } | { preview: Preview }>()
+  const [modal, setModal] = useState<'add' | 'bulk' | 'delete' | { edit: Item } | { remove: Item } | { cancel: Job } | { pause: Job } | { preview: Preview }>()
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState(new Set<string>())
   const [error, setError] = useState('')
@@ -102,7 +103,7 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
       return []
     }
     return [
-      ...(job.canPause ? [{ label: 'Pause', run: () => void perform(async () => { await transfers.pause(job.id); await refreshJobs() }) }] : []),
+      ...(job.canPause ? [{ label: 'Pause', run: () => needsPauseConfirm(job) ? setModal({ pause: job }) : void perform(async () => { await transfers.pause(job.id); await refreshJobs() }) }] : []),
       ...(job.state === 'paused' && job.source === 'http' ? [{ label: 'Resume', run: () => void perform(async () => { await transfers.resume(job.id); await refreshJobs() }) }] : []),
       { label: 'Cancel download', danger: true, run: () => setModal({ cancel: job }) },
     ]
@@ -251,6 +252,8 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
         }}>
         <p>Remove <strong>{modal.remove.displayLabel}</strong> from the batch? Any downloaded files stay on disk.</p>
       </Confirm>}
+      {modal && typeof modal === 'object' && 'pause' in modal && <PauseRestart job={modal.pause}
+        onClose={() => setModal(undefined)} onConfirm={async () => { await transfers.pause(modal.pause.id); await refreshJobs() }} />}
       {modal && typeof modal === 'object' && 'cancel' in modal && <Confirm title="Cancel download?" action="Cancel download" danger
         onClose={() => setModal(undefined)} onConfirm={async () => { await transfers.cancel(modal.cancel.id); await refreshJobs() }}>
         <p>This stops the transfer and discards its partial file. The saved link and previous files stay in place.</p>

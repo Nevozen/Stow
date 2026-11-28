@@ -7,6 +7,7 @@ export interface Settings {
   layout: Layout
   downloadDirectory: string | null
   concurrency: number
+  speedLimit: number | null
 }
 
 export interface Batch {
