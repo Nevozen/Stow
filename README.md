@@ -65,6 +65,12 @@ companion; nothing is installed into your browser by Stow or its installer.
    matching file, choose **Download** in Stow. A file that already finished
    instead offers **Add to history**. **Keep in browser** leaves it untracked.
 
+If the Stow dialog does not appear, open **Stow Browser Handoff** from the
+browser Extensions menu. Its toolbar popup shows whether Stow is connected,
+waiting for a download, handling a handoff, or unavailable. Checking does not
+inspect downloads or change the handoff. Reload the unpacked extension when
+updating, and restart Stow with the matching build.
+
 Only the next matching HTTP(S) download is eligible, for three minutes after
 you choose **Continue in browser**. Stow does not import browsing history,
 send cookies, or bypass access controls, download warnings, or provider
@@ -80,6 +86,11 @@ ordinary browser download, a private-window download, or a transfer that the
 browser cannot hand off remains outside Stow. To disable integration, remove
 the extension from Chrome or Edge; the unprivileged native registration is
 only used by the companion.
+
+The connection check follows the interaction pattern in the
+[official Motrix extension](https://github.com/motrixapp/motrix-extension)
+(MIT) and [AB Download Manager's browser integration](https://github.com/amir1376/ab-download-manager-browser-integration)
+(Apache-2.0). Stow does not bundle their code, engines, or assets.
 
 ## Develop on Windows
 
@@ -120,7 +131,8 @@ interactive Windows desktop session. Set
 Set `STOW_TEST_EDGE` to the full path to `msedge.exe` to also run the real
 browser test. That test uses a fresh Edge profile, a temporary test-only
 native messaging registration, and a local attachment that requires a browser
-session. It does not use or modify your normal browser profile.
+session. It checks all four companion popup states without using or modifying
+your normal browser profile.
 
 Run `npm run tauri build -- --ci` to build the unsigned Windows NSIS installer
 under `src-tauri/target/release/bundle/nsis/`. Windows CI runs the desktop smoke

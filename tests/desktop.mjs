@@ -32,6 +32,37 @@ async function availablePort() {
   return port
 }
 
+async function connectDevTools(url) {
+  const socket = new WebSocket(url)
+  await once(socket, 'open')
+  let id = 0
+  const send = (method, params) => new Promise((resolve, reject) => {
+    const requestId = ++id
+    const timer = globalThis.setTimeout(() => {
+      socket.removeEventListener('message', onMessage)
+      reject(new Error(`${method} timed out`))
+    }, 15_000)
+    function onMessage(event) {
+      const response = JSON.parse(event.data)
+      if (response.id !== requestId) return
+      globalThis.clearTimeout(timer)
+      socket.removeEventListener('message', onMessage)
+      if (response.error) reject(new Error(response.error.message))
+      else resolve(response.result)
+    }
+    socket.addEventListener('message', onMessage)
+    socket.send(JSON.stringify({ id: requestId, method, params }))
+  })
+  const evaluate = async (expression) => {
+    const { result, exceptionDetails } = await send('Runtime.evaluate', {
+      expression, returnByValue: true, awaitPromise: true,
+    })
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+    return result.value
+  }
+  return { send, evaluate, disconnect: () => socket.close() }
+}
+
 async function startDesktop(directory) {
   const port = await availablePort()
   const profile = await mkdtemp(join(directory, 'webview-'))
@@ -46,9 +77,9 @@ async function startDesktop(directory) {
   })
   let spawnError
   app.on('error', (error) => { spawnError = error })
-  let socket
+  let devTools
   const stop = async () => {
-    socket?.close()
+    devTools?.disconnect()
     if (app.pid && app.exitCode === null && app.signalCode === null) {
       const exited = once(app, 'exit')
       app.kill()
@@ -76,44 +107,17 @@ async function startDesktop(directory) {
     }, 'the Stow WebView2 page', 35_000).catch((error) => {
       throw new Error(`${error.message} (${diagnosis})`)
     })
-    socket = new WebSocket(targets.webSocketDebuggerUrl)
-    await once(socket, 'open')
-    let id = 0
-    const send = (method, params) => new Promise((resolve, reject) => {
-      const requestId = ++id
-      const timer = globalThis.setTimeout(() => {
-        socket.removeEventListener('message', onMessage)
-        reject(new Error(`${method} timed out`))
-      }, 15_000)
-      function onMessage(event) {
-        const response = JSON.parse(event.data)
-        if (response.id !== requestId) return
-        globalThis.clearTimeout(timer)
-        socket.removeEventListener('message', onMessage)
-        if (response.error) reject(new Error(response.error.message))
-        else resolve(response.result)
-      }
-      socket.addEventListener('message', onMessage)
-      socket.send(JSON.stringify({ id: requestId, method, params }))
-    })
-    const evaluate = async (expression) => {
-      const { result, exceptionDetails } = await send('Runtime.evaluate', {
-        expression, returnByValue: true, awaitPromise: true,
-      })
-      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
-      return result.value
-    }
-    await waitFor(() => evaluate('typeof window.__TAURI_INTERNALS__?.invoke === "function"'), 'the Tauri IPC bridge')
+    devTools = await connectDevTools(targets.webSocketDebuggerUrl)
+    await waitFor(() => devTools.evaluate('typeof window.__TAURI_INTERNALS__?.invoke === "function"'), 'the Tauri IPC bridge')
     return {
+      ...devTools,
       stop,
-      send,
       requestClose: () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
         `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`], { timeout: 5000 }),
       waitForExit: async () => {
         await waitFor(() => app.exitCode !== null || app.signalCode !== null, 'Stow to exit')
         assert.equal(app.exitCode, 0)
       },
-      evaluate,
     }
   } catch (error) {
     await stop()
@@ -353,10 +357,17 @@ test('browser handoff asks in Stow, tracks real bytes, and keeps the file in its
     assert.equal(hits, 1)
 
     native = nativeMessenger(directory, extensionId)
+    assert.equal(await native.ask({ type: 'status' }), 'ready')
+    await native.stop()
+    native = nativeMessenger(directory, extensionId)
     assert.equal(await native.ask({ type: 'probe' }), 'leave')
     await native.stop()
     await click(app, 'Continue in browser')
+    await waitFor(() => app.evaluate('!document.querySelector("dialog[open]")'), 'the browser handoff to arm')
 
+    native = nativeMessenger(directory, extensionId)
+    assert.equal(await native.ask({ type: 'status' }), 'watching')
+    await native.stop()
     native = nativeMessenger(directory, extensionId)
     assert.equal(await native.ask({ type: 'probe' }), 'match')
     assert.equal(await native.ask({ type: 'claim', origins: ['https://different.example'] }), 'leave')
@@ -403,7 +414,7 @@ test('browser handoff asks in Stow, tracks real bytes, and keeps the file in its
   }
 })
 
-test('Edge hands an authenticated attachment to Stow without a second file request', {
+test('Edge shows the companion connection state and hands an authenticated attachment to Stow once', {
   skip: !process.env.STOW_TEST_EDGE,
 }, async () => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'stow-edge-')))
@@ -421,7 +432,8 @@ test('Edge hands an authenticated attachment to Stow without a second file reque
   let attachment
   let app
   let edge
-  let socket
+  let page
+  let popup
 
   const server = httpServer((request, response) => {
     if (request.url !== '/file') {
@@ -454,7 +466,7 @@ test('Edge hands an authenticated attachment to Stow without a second file reque
     await writeFile(join(profile, 'Default', 'Preferences'), JSON.stringify({
       download: { default_directory: downloads, prompt_for_download: false },
     }))
-    for (const file of ['manifest.json', 'worker.js', 'handoff.js']) {
+    for (const file of ['manifest.json', 'worker.js', 'handoff.js', 'popup.html', 'popup.css', 'popup.js']) {
       const content = await readFile(join('browser-extension', file), 'utf8')
       await writeFile(join(extension, file), file === 'handoff.js' ? content.replace("'com.nevozen.stow'", `'${host}'`) : content)
     }
@@ -484,35 +496,61 @@ test('Edge hands an authenticated attachment to Stow without a second file reque
     })
     let edgeError
     edge.on('error', (error) => { edgeError = error })
-    const page = await waitFor(async () => {
+    const { base, siteTarget } = await waitFor(async () => {
       if (edgeError) throw edgeError
       if (edge.exitCode !== null) throw new Error(`Edge exited with ${edge.exitCode}`)
       try {
         const [port] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n')
-        const targets = await (await globalThis.fetch(`http://127.0.0.1:${port}/json/list`)).json()
+        const base = `http://127.0.0.1:${port}`
+        const targets = await (await globalThis.fetch(`${base}/json/list`)).json()
         if (!targets.some(({ url }) => url === `chrome-extension://${extensionId}/worker.js`)) return null
-        return targets.find(({ url, type }) => type === 'page' && url === site)
+        const siteTarget = targets.find(({ url, type }) => type === 'page' && url === site)
+        return siteTarget && { base, siteTarget }
       } catch {
         return null
       }
     }, 'the isolated Edge profile and Stow companion')
-    socket = new WebSocket(page.webSocketDebuggerUrl)
-    await once(socket, 'open')
-    socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: {
+    page = await connectDevTools(siteTarget.webSocketDebuggerUrl)
+    const popupUrl = `chrome-extension://${extensionId}/popup.html`
+    const popupResponse = await globalThis.fetch(`${base}/json/new?${encodeURIComponent(popupUrl)}`, { method: 'PUT' })
+    assert.ok(popupResponse.ok)
+    const popupTarget = await popupResponse.json()
+    popup = await connectDevTools(popupTarget.webSocketDebuggerUrl)
+    await textAppears(popup, '#state', 'Waiting for a download')
+    if (process.env.STOW_CAPTURE_SCREENSHOTS) {
+      await popup.send('Emulation.setDeviceMetricsOverride', { width: 288, height: 200, deviceScaleFactor: 1, mobile: false })
+      await screenshot(popup, 'browser-connection')
+    }
+    await page.send('Runtime.evaluate', {
       expression: 'document.querySelector("a").click()', userGesture: true,
-    } }))
+    })
     await textAppears(app, 'dialog[open] h2', 'Download in Stow?')
     assert.equal(requests, 1)
+    await click(popup, 'Check again')
+    await textAppears(popup, '#state', 'Handoff in progress')
     await screenshot(app, 'browser-handoff-edge')
     await click(app, 'Download')
+    attachment.write(payload.subarray(128 * 1024, 384 * 1024))
     await waitFor(() => app.evaluate('document.querySelector("progress")?.value > 0'), 'real Edge bytes in Stow')
-    attachment.end(payload.subarray(128 * 1024))
+      .catch(async (error) => {
+        const browserState = await popup.evaluate(`chrome.downloads.search({}).then((items) => items.map(
+          ({ state, paused, danger, bytesReceived, error }) => ({ state, paused, danger, bytesReceived, error })))`)
+        throw new Error(`${error.message} (Edge: ${JSON.stringify(browserState)})`, { cause: error })
+      })
+    attachment.end(payload.subarray(384 * 1024))
     await click(app, 'Completed')
     await textAppears(app, '.transfer-row', filename)
     assert.deepEqual(await readFile(join(downloads, filename)), payload)
     assert.equal(requests, 1)
+    await click(popup, 'Check again')
+    await textAppears(popup, '#state', 'Connected')
+
+    await app.stop()
+    await click(popup, 'Check again')
+    await textAppears(popup, '#state', 'Stow unavailable')
   } finally {
-    socket?.close()
+    popup?.disconnect()
+    page?.disconnect()
     if (edge?.pid && edge.exitCode === null && edge.signalCode === null) {
       const exited = once(edge, 'exit')
       edge.kill()

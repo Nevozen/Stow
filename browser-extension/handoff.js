@@ -47,6 +47,20 @@ function channel(api) {
   }
 }
 
+export async function connectionStatus(api) {
+  let connection
+  try {
+    connection = channel(api)
+    const status = await connection.ask({ type: 'status' })
+    if (['ready', 'watching', 'busy'].includes(status)) return status
+  } catch {
+    // A host that is missing or cannot be started leaves the browser in charge.
+  } finally {
+    connection?.close()
+  }
+  return 'unavailable'
+}
+
 export async function follow(api, id, wait = delay) {
   const { downloads } = api
   const item = async () => (await downloads.search({ id }))[0]

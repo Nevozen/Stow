@@ -62,6 +62,7 @@ struct Prompt {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Request {
+    Status,
     Probe,
     Claim {
         origins: Vec<String>,
@@ -95,6 +96,9 @@ enum Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Reply {
+    Ready,
+    Watching,
+    Busy,
     Match,
     Hold,
     Wait,
@@ -144,6 +148,20 @@ impl Browser {
             stage: Stage::Armed,
         });
         Ok((id, url))
+    }
+
+    fn status(&self) -> Reply {
+        let Ok(capture) = self.lock() else {
+            return Reply::Leave;
+        };
+        match capture.as_ref() {
+            Some(entry) if matches!(entry.stage, Stage::Tracking { .. }) => Reply::Busy,
+            Some(entry) if Instant::now() < entry.deadline => match entry.stage {
+                Stage::Armed => Reply::Watching,
+                _ => Reply::Busy,
+            },
+            _ => Reply::Ready,
+        }
     }
 
     fn armed(&self) -> bool {

@@ -84,7 +84,10 @@ fn relay() -> io::Result<()> {
         write_frame(&mut pipe, &frame)?;
         let reply = read_frame(&mut pipe)?;
         write_frame(&mut output, &reply)?;
-        if matches!(reply.as_slice(), b"\"leave\"" | b"\"done\"") {
+        if matches!(
+            reply.as_slice(),
+            b"\"leave\"" | b"\"done\"" | b"\"ready\"" | b"\"watching\"" | b"\"busy\""
+        ) {
             break;
         }
     }
@@ -187,8 +190,10 @@ async fn respond(pipe: &mut NamedPipeServer, reply: Reply) -> io::Result<()> {
 }
 
 async fn accept(mut pipe: NamedPipeServer, bridge: &Browser, app: &AppHandle) -> io::Result<()> {
-    if !matches!(receive(&mut pipe).await?, Request::Probe) || !bridge.armed() {
-        return respond(&mut pipe, Reply::Leave).await;
+    match receive(&mut pipe).await? {
+        Request::Status => return respond(&mut pipe, bridge.status()).await,
+        Request::Probe if bridge.armed() => {}
+        _ => return respond(&mut pipe, Reply::Leave).await,
     }
     respond(&mut pipe, Reply::Match).await?;
     let Request::Claim { origins } = receive(&mut pipe).await? else {
