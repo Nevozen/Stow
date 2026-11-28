@@ -118,7 +118,9 @@ Execute incrementally in order. Each milestone should be a working, independentl
 - Verified locally on Windows x64: frontend checks, Rust formatting and Clippy, 15 Rust tests, two native WebView2 tests, and an unsigned NSIS debug bundle (zlib). The desktop tests cover unknown totals, queue limits, partial-file cleanup, and explicit retry after restart. Light and dark layouts were inspected at normal and narrow sizes. The installer was built, not installed. The final Windows MSVC and release-package checks remain PR merge gates.
 
 ### Later — not in initial MVP
-Opt-in size resolution, data-budget planning, scheduling, authorized provider integrations, clipboard/browser integration, additional OS verification. Do not implement before MVP gates unless user explicitly changes scope.
+
+- Post-MVP Windows browser handoff [x]: one matching Chrome/Edge download after explicit continuation of a saved link. Optional unpacked extension, native messaging over an owner-only local pipe, approval in Stow, actual browser progress and verified completion in the original batch. No reading browser cookies or opening a network listener. Verified on Windows x64 with real Edge against a local session-protected attachment: one file request, Stow confirmation and progress, correct bytes on disk, and a Completed entry. The native WebView2 suite also verifies matching, persistence after restart, and direct-transfer regression coverage.
+- Opt-in size resolution, data-budget planning, scheduling, authorized provider integrations, clipboard integration, and additional OS verification remain out of scope.
 
 ## 7. Validation matrix
 

@@ -7,6 +7,7 @@ import { formatBytes, formatDateTime } from '../../lib/format.ts'
 import { faultMessage, library } from '../../lib/library.ts'
 import { itemJobs, nonterminal, stateLabel, transfers } from '../../lib/transfers.ts'
 import type { Job } from '../../lib/transfers.ts'
+import { BrowserFallback } from './BrowserHandoff.tsx'
 
 type Confirmation = { action: 'cancel' | 'open'; job: Job }
 
@@ -19,6 +20,7 @@ export function TransferPages({ completedPage, jobs, error, refresh }: {
   const [confirm, setConfirm] = useState<Confirmation>()
   const [notice, setNotice] = useState('')
   const [problem, setProblem] = useState('')
+  const [browser, setBrowser] = useState<Job>()
   const { latest, completed } = itemJobs(jobs ?? [])
   const shown = jobs?.filter((job) => (job.state === 'completed') === completedPage) ?? []
   const active = shown.filter(nonterminal)
@@ -40,10 +42,11 @@ export function TransferPages({ completedPage, jobs, error, refresh }: {
     const itemId = job.itemId
     if (nonterminal(job)) return [
       ...(job.canPause ? [{ label: 'Pause', run: () => void run(() => transfers.pause(job.id)) }] : []),
-      ...(job.state === 'paused' ? [{ label: 'Resume', run: () => void run(() => transfers.resume(job.id)) }] : []),
+      ...(job.state === 'paused' && job.source === 'http' ? [{ label: 'Resume', run: () => void run(() => transfers.resume(job.id)) }] : []),
       { label: 'Cancel download', danger: true, run: () => setConfirm({ job, action: 'cancel' }) },
     ]
-    if (itemId && job.state === 'requires_browser') return [
+    if (itemId && (job.state === 'requires_browser' || (job.source === 'browser' && job.state !== 'completed'))) return [
+      { label: 'Download via browser', run: () => setBrowser(job) },
       { label: 'Open in browser', run: () => void run(() => library.openLink(itemId)) },
       { label: 'Copy link', run: () => void run(async () => navigator.clipboard.writeText(await library.originalUrl(itemId)), 'Link copied.') },
     ]
@@ -70,12 +73,14 @@ export function TransferPages({ completedPage, jobs, error, refresh }: {
             </div>
             <p className="small muted truncate" title={job.filename ? `${job.label} - ${job.host}` : job.host}>
               {job.filename && <>{job.label} &middot; </>}{job.host}
+              {job.source === 'browser' && <> &middot; Browser handoff</>}
               {!job.itemId && <> &middot; Link removed</>}
             </p>
             {job.state === 'completed' && job.finishedAt && (
               <p className="small muted">{formatBytes(job.downloadedBytes)} &middot; <time dateTime={job.finishedAt}>{formatDateTime(job.finishedAt)}</time></p>
             )}
             {job.message && <p className="small muted">{job.message}</p>}
+            {job.source === 'browser' && job.state === 'paused' && <p className="small muted">Resume in your browser.</p>}
             {(job.state === 'downloading' || job.state === 'paused') && <div className="transfer-progress">
               <progress aria-label={`Progress for ${job.label}`} value={job.totalBytes === null ? undefined : job.downloadedBytes}
                 max={job.totalBytes || 1} />
@@ -101,7 +106,7 @@ export function TransferPages({ completedPage, jobs, error, refresh }: {
   return <>
     <header className="page-header">
       <div><h1>{completedPage ? 'Completed' : 'Downloads'}</h1>
-        <p>{completedPage ? 'Files Stow saved and their transfer history.' : 'Transfers you started from your batches.'}</p></div>
+        <p>{completedPage ? 'Downloaded files and their transfer history.' : 'Transfers you started from your batches.'}</p></div>
       {completedPage && shown.length > 0 && <button type="button" className="button" onClick={refresh}>Refresh files</button>}
     </header>
     {(error || problem) && <p className="error" role="alert">{problem || error}</p>}
@@ -115,6 +120,8 @@ export function TransferPages({ completedPage, jobs, error, refresh }: {
     {previous.length > 0 && <section className="transfer-section">
       {!completedPage && <h2>Recent attempts</h2>}{rows(previous)}
     </section>}
+    {browser?.itemId && <BrowserFallback itemId={browser.itemId} label={browser.label}
+      onOpen={() => setNotice('Waiting for a matching Chrome or Edge download.')} onClose={() => setBrowser(undefined)} />}
     {confirm && <Confirm
       title={confirm.action === 'open' ? 'Open downloaded file?' : 'Cancel download?'}
       action={confirm.action === 'open' ? 'Open file' : 'Cancel download'} danger={confirm.action === 'cancel'}

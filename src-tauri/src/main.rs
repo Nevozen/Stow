@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browser;
 mod bulk;
 mod commands;
 mod desktop_commands;
@@ -14,6 +15,11 @@ use std::sync::Arc;
 use tauri::{Emitter, Manager, WindowEvent};
 
 fn main() {
+    #[cfg(windows)]
+    if browser::transport::run_if_native_host() {
+        return;
+    }
+
     let context = tauri::generate_context!();
     #[cfg(all(windows, debug_assertions))]
     let context = desktop_test_context(context);
@@ -36,6 +42,19 @@ fn main() {
                         transfer_commands::default_directory(app),
                     )
                 });
+            #[cfg(windows)]
+            let browser = library
+                .as_ref()
+                .map_err(|error| *error)
+                .and_then(|library| {
+                    browser::transport::start(
+                        app.handle(),
+                        browser::Browser::new(Arc::clone(library)),
+                    )
+                });
+            #[cfg(not(windows))]
+            let browser = Err(fault::Fault::BROWSER_BRIDGE);
+            app.manage(browser::BrowserState(browser));
             app.manage(transfer_commands::TransferState(transfers));
             app.manage(commands::LibraryState(library));
             Ok(())
@@ -68,12 +87,19 @@ fn main() {
             desktop_commands::update_concurrency,
             desktop_commands::open_downloaded_file,
             desktop_commands::reveal_downloaded_file,
+            browser::continue_browser_download,
+            browser::decide_browser_download,
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
-                && window
+                && (window
                     .try_state::<transfer_commands::TransferState>()
                     .is_some_and(|state| state.get().is_ok_and(|transfers| transfers.has_work()))
+                    || window
+                        .try_state::<browser::BrowserState>()
+                        .is_some_and(|state| {
+                            state.0.as_ref().is_ok_and(|browser| browser.has_work())
+                        }))
             {
                 api.prevent_close();
                 let _ = window.emit("stow-close-requested", ());

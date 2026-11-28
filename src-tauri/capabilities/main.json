@@ -33,6 +33,8 @@
     "allow-choose-download-folder",
     "allow-update-concurrency",
     "allow-open-downloaded-file",
-    "allow-reveal-downloaded-file"
+    "allow-reveal-downloaded-file",
+    "allow-continue-browser-download",
+    "allow-decide-browser-download"
   ]
 }

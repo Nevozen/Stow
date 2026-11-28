@@ -17,8 +17,10 @@ use crate::{
     library::{Library, Settings},
 };
 
-use engine::{HttpEngine, Outcome, Progress, Signal};
-use history::{End, Work};
+pub(crate) use engine::Progress;
+use engine::{HttpEngine, Outcome, Signal};
+pub(crate) use history::End;
+use history::Work;
 pub use history::{Enqueued, Intent, Job, JobState, Preview};
 
 struct Running {
@@ -99,11 +101,13 @@ impl Transfers {
         };
         let work = self.library.enqueue(batch, ids, intent, &root)?;
         let started = work.len();
+        let job_id = (started == 1).then(|| work[0].id.clone());
         queue.pending.extend(work);
         self.pump(&mut queue, settings.concurrency)?;
         Ok(Enqueued {
             started,
             skipped: ids.len() - started,
+            job_id,
         })
     }
 

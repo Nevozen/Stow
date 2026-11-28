@@ -3,13 +3,14 @@ import type { ReactNode } from 'react'
 import { faultMessage } from '../lib/library.ts'
 import { Modal } from './controls.tsx'
 
-export function Confirm({ title, action, dismiss = 'Cancel', danger = false, children, onClose, onConfirm }: {
+export function Confirm({ title, action, dismiss = 'Cancel', danger = false, children, onClose, onSuccess = onClose, onConfirm }: {
   title: string
   action: string
   dismiss?: string
   danger?: boolean
   children: ReactNode
   onClose: () => void
+  onSuccess?: () => void
   onConfirm: () => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
@@ -25,7 +26,7 @@ export function Confirm({ title, action, dismiss = 'Cancel', danger = false, chi
           setError('')
           try {
             await onConfirm()
-            onClose()
+            onSuccess()
           } catch (problem) {
             setError(faultMessage(problem))
           } finally {

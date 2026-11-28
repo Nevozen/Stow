@@ -73,7 +73,23 @@ impl Fault {
     );
     pub const BROWSER: Self = Self::new(
         "requires_browser",
-        "This link leads to a page, not a direct file. Open it in your browser.",
+        "This site returned a page rather than a file. Continue in your browser to download it.",
+    );
+    pub const BROWSER_BRIDGE: Self = Self::new(
+        "browser_bridge",
+        "Stow could not connect to the browser companion.",
+    );
+    pub const BROWSER_BUSY: Self = Self::new(
+        "browser_busy",
+        "Finish or dismiss the current browser handoff before starting another.",
+    );
+    pub const BROWSER_LOST: Self = Self::new(
+        "browser_lost",
+        "Stow lost the browser transfer. Check your browser's Downloads.",
+    );
+    pub const BROWSER_FAILED: Self = Self::new(
+        "browser_failed",
+        "The browser stopped this download. Check your browser's Downloads for details.",
     );
     pub const RANGE_CHANGED: Self = Self::new(
         "range_changed",
