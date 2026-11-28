@@ -2,7 +2,10 @@ use std::{
     collections::VecDeque,
     future::Future,
     path::Path,
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -12,18 +15,33 @@ use reqwest::{
     header::{self, HeaderMap, HeaderValue},
     redirect,
 };
-use tokio::sync::watch;
+use tokio::{sync::watch, task::JoinSet};
 use url::Url;
 
 use crate::{
     fault::{Fault, Result},
     link::{Link, is_http},
+    resolvers::Resolver,
 };
 
 use super::{
     files::{self, Output, Published},
     throttle::Throttle,
 };
+
+/// Segment the response only when all of these hold: known size at least
+/// 2 MiB, byte ranges with a resume validator, and more than one requested
+/// connection.
+const SEGMENT_MIN_TOTAL: u64 = 2 * 1024 * 1024;
+const SEGMENT_MIN_PART: u64 = 1024 * 1024;
+const STEAL_MIN: u64 = 512 * 1024;
+const MAX_RESOLVE_HOPS: u8 = 2;
+const HTML_LIMIT: usize = 2 * 1024 * 1024;
+const BACKOFF: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
@@ -95,6 +113,10 @@ impl Meter {
 /// In-memory request headers handed over by the browser companion for a
 /// user-confirmed takeover. Never persisted or logged.
 pub struct Session {
+    /// Host the cookies were captured for (the confirmed URL's host): Cookie
+    /// is sent only to that exact host, never to the original link or
+    /// resolver targets on other hosts. UA/Referer still apply everywhere.
+    pub(crate) cookie_host: Option<String>,
     pub(crate) cookie: Option<HeaderValue>,
     pub(crate) user_agent: Option<HeaderValue>,
     pub(crate) referer: Option<HeaderValue>,
@@ -103,12 +125,17 @@ pub struct Session {
 fn apply_session(
     request: reqwest::RequestBuilder,
     session: Option<&Session>,
+    url: &Url,
 ) -> reqwest::RequestBuilder {
     let Some(session) = session else {
         return request;
     };
     let mut request = request;
-    if let Some(cookie) = &session.cookie {
+    if let (Some(cookie), Some(expected)) = (&session.cookie, &session.cookie_host)
+        && url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case(expected))
+    {
         request = request.header(header::COOKIE, cookie.clone());
     }
     if let Some(agent) = &session.user_agent {
@@ -142,27 +169,174 @@ impl Validator {
     }
 }
 
+/// One range of the file owned by at most one connection at a time.
+/// `position` advances as bytes are written; `end` may shrink when another
+/// connection steals this segment's tail.
+#[derive(Clone, Copy)]
+struct Segment {
+    start: u64,
+    end: u64,
+    position: u64,
+    held: bool,
+}
+
+/// The shared segment table, file handle, and byte counter for a segmented
+/// transfer. Kept inside the Partial so a paused segmented download resumes
+/// exactly where each connection stopped.
+struct Segments {
+    table: Mutex<Vec<Segment>>,
+    file: std::fs::File,
+    downloaded: AtomicU64,
+    total: u64,
+}
+
+impl Segments {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Segment>> {
+        self.table.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn bounds(&self, index: usize) -> (u64, u64) {
+        let table = self.lock();
+        let segment = table[index];
+        (segment.position, segment.end)
+    }
+
+    fn advance(&self, index: usize, bytes: u64) {
+        self.lock()[index].position += bytes;
+        self.downloaded.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    fn downloaded(&self) -> u64 {
+        self.downloaded.load(Ordering::Relaxed)
+    }
+
+    fn complete(&self) -> bool {
+        self.lock()
+            .iter()
+            .all(|segment| segment.position >= segment.end)
+    }
+
+    /// Unhold everything: used when resuming so every unfinished segment can
+    /// be reopened, and by the initial split so workers can claim segments.
+    fn release_all(&self) {
+        for segment in self.lock().iter_mut() {
+            segment.held = false;
+        }
+    }
+
+    /// Claim the next piece of work: the first unheld unfinished segment, or
+    /// the second half of the largest segment still being fetched when its
+    /// remaining span is at least 2×512 KiB. None when nothing is claimable.
+    fn acquire(&self) -> Option<(usize, u64, u64)> {
+        let mut table = self.lock();
+        if let Some((index, segment)) = table
+            .iter_mut()
+            .enumerate()
+            .find(|(_, segment)| !segment.held && segment.position < segment.end)
+        {
+            segment.held = true;
+            return Some((index, segment.position, segment.end));
+        }
+        let donor = table
+            .iter()
+            .enumerate()
+            .filter(|(_, segment)| segment.end - segment.position >= 2 * STEAL_MIN)
+            .max_by_key(|(_, segment)| segment.end - segment.position)
+            .map(|(index, _)| index)?;
+        let donor = &mut table[donor];
+        let mid = donor.position + (donor.end - donor.position) / 2;
+        let end = donor.end;
+        donor.end = mid;
+        table.push(Segment {
+            start: mid,
+            end,
+            position: mid,
+            held: true,
+        });
+        let index = table.len() - 1;
+        Some((index, mid, end))
+    }
+
+    /// Give a segment back to the pool after a connection failure.
+    fn release(&self, index: usize) {
+        self.lock()[index].held = false;
+    }
+
+    /// The primary (200-response) connection only: extend this segment's end
+    /// over the next contiguous segment when that segment has never written
+    /// a byte, so a refused extra connection still completes the file. The
+    /// segment may still be held by a retrying worker: once absorbed its
+    /// position marks it done and that worker moves on without writing.
+    fn absorb_next(&self, index: usize) -> bool {
+        let mut table = self.lock();
+        let end = table[index].end;
+        let Some(next) = table
+            .iter()
+            .position(|segment| segment.start == end && segment.position == segment.start)
+        else {
+            return false;
+        };
+        table[index].end = table[next].end;
+        table[next].position = table[next].end;
+        true
+    }
+}
+
+/// Rename slot shared between the queue, the engine task, and publish: the
+/// UI can set or change the requested file name until publish.
+pub(crate) type Rename = Arc<Mutex<Option<String>>>;
+
+/// What a running job needs beyond its row: optional browser session
+/// headers, a saved final URL to try first, the requested connection count,
+/// and the rename slot.
+pub(crate) struct Request {
+    pub(crate) url: String,
+    pub(crate) session_url: Option<String>,
+    pub(crate) session: Option<Arc<Session>>,
+    pub(crate) connections: u8,
+    pub(crate) rename: Rename,
+}
+
 pub struct Partial {
+    // Declared before `output` so the shared segment handle drops before the
+    // temporary file is removed on Windows.
+    segments: Option<Arc<Segments>>,
     output: Output,
     downloaded: u64,
     total: Option<u64>,
     validator: Option<Validator>,
     url: Url,
+    rename: Option<Rename>,
 }
 
 impl Partial {
+    fn downloaded_total(&self) -> u64 {
+        self.segments
+            .as_ref()
+            .map_or(self.downloaded, |segments| segments.downloaded())
+    }
+
     pub fn progress(&self) -> Progress {
+        let downloaded = self.downloaded_total();
         Progress {
-            downloaded: self.downloaded,
+            downloaded,
             total: self.total,
             resumable: self.validator.is_some()
-                && self.downloaded > 0
-                && self.total.is_some_and(|total| self.downloaded < total),
+                && downloaded > 0
+                && self.total.is_some_and(|total| downloaded < total),
         }
     }
 
-    pub fn publish(self) -> Result<Published> {
-        self.output.publish(self.downloaded)
+    pub fn publish(mut self) -> Result<Published> {
+        if let Some(name) = self
+            .rename
+            .as_ref()
+            .and_then(|rename| rename.lock().ok().and_then(|slot| slot.clone()))
+        {
+            self.output.set_name(&name);
+        }
+        let downloaded = self.downloaded_total();
+        self.output.publish(downloaded)
     }
 
     fn write(&mut self, bytes: &[u8]) -> Result<()> {
@@ -170,7 +344,7 @@ impl Partial {
         if count > self.total.unwrap_or(i64::MAX as u64) {
             return Err(Fault::INCOMPLETE);
         }
-        self.output.write(bytes)?;
+        self.output.write_at(self.downloaded, bytes)?;
         self.downloaded = count;
         Ok(())
     }
@@ -205,14 +379,25 @@ pub struct HttpEngine {
     client: Client,
     capture_client: Client,
     range_client: Client,
+    resolver: Arc<Resolver>,
 }
 
 impl HttpEngine {
     pub fn new() -> Result<Self> {
+        Self::with_resolver(Resolver::new())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(hosts: Vec<String>) -> Result<Self> {
+        Self::with_resolver(Resolver::for_test(hosts))
+    }
+
+    fn with_resolver(resolver: Resolver) -> Result<Self> {
         let builder = || {
             Client::builder()
                 .no_proxy()
                 .referer(false)
+                .tcp_nodelay(true)
                 .connect_timeout(Duration::from_secs(12))
                 .read_timeout(Duration::from_secs(30))
         };
@@ -252,31 +437,62 @@ impl HttpEngine {
             client,
             capture_client,
             range_client,
+            resolver: Arc::new(resolver),
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn receive(
         &self,
-        original_url: &str,
+        request: Request,
         root: &Path,
         mut partial: Option<Partial>,
-        session: Option<&Session>,
-        meter: &Mutex<Meter>,
-        throttle: &Throttle,
+        meter: &Arc<Mutex<Meter>>,
+        throttle: &Arc<Throttle>,
         mut signal: watch::Receiver<Signal>,
     ) -> Outcome {
-        let result = self
-            .stream(
-                original_url,
-                root,
-                &mut partial,
-                session,
-                meter,
-                throttle,
-                &mut signal,
-            )
-            .await;
+        let session = request.session.as_deref();
+        let mut result = None;
+        // A saved browser session tries its confirmed final URL first, then
+        // the saved original link with the same headers. If both return a
+        // page or an auth error, the job becomes requires_browser and the
+        // caller drops the stale session.
+        if partial.is_none()
+            && let Some(saved) = request.session_url.as_deref()
+            && session.is_some()
+        {
+            match self
+                .stream(
+                    saved,
+                    root,
+                    &mut partial,
+                    &request,
+                    meter,
+                    throttle,
+                    &mut signal,
+                )
+                .await
+            {
+                Err(Flow::Error(Fault::BROWSER | Fault::HTTP_PERMISSION | Fault::HTTP_MISSING)) => {
+                    partial.take();
+                }
+                other => result = Some(other),
+            }
+        }
+        let result = match result {
+            Some(result) => result,
+            None => {
+                self.stream(
+                    &request.url,
+                    root,
+                    &mut partial,
+                    &request,
+                    meter,
+                    throttle,
+                    &mut signal,
+                )
+                .await
+            }
+        };
         match result {
             Ok(()) => Outcome::Ready(partial.expect("successful transfer has an output")),
             Err(Flow::Error(error)) => Outcome::Error(error),
@@ -297,23 +513,50 @@ impl HttpEngine {
         session: &Session,
         signal: &mut watch::Receiver<Signal>,
     ) -> std::result::Result<Opened, Flow> {
-        self.open(&self.capture_client, url, root, Some(session), signal)
-            .await
+        self.open(
+            &self.capture_client,
+            url,
+            root,
+            Some(session),
+            signal,
+            MAX_RESOLVE_HOPS,
+            None,
+        )
+        .await
     }
 
     /// Continue streaming an already open takeover response.
     pub async fn follow(
         &self,
         opened: Opened,
-        meter: &Mutex<Meter>,
-        throttle: &Throttle,
+        request: &Request,
+        meter: &Arc<Mutex<Meter>>,
+        throttle: &Arc<Throttle>,
         mut signal: watch::Receiver<Signal>,
     ) -> Outcome {
         let Opened {
-            mut response,
+            response,
             mut partial,
         } = opened;
-        let result = drain(&mut response, &mut partial, meter, throttle, &mut signal).await;
+        partial.rename = Some(request.rename.clone());
+        let result = match self.segment(&mut partial, request.connections) {
+            Ok(true) => {
+                self.drain_shared(
+                    Some(response),
+                    &mut partial,
+                    request,
+                    meter,
+                    throttle,
+                    &mut signal,
+                )
+                .await
+            }
+            Ok(false) => {
+                let mut response = response;
+                drain(&mut response, &mut partial, meter, throttle, &mut signal).await
+            }
+            Err(flow) => Err(flow),
+        };
         match result {
             Ok(()) => Outcome::Ready(partial),
             Err(Flow::Error(error)) => Outcome::Error(error),
@@ -331,18 +574,35 @@ impl HttpEngine {
         original_url: &str,
         root: &Path,
         partial: &mut Option<Partial>,
-        session: Option<&Session>,
-        meter: &Mutex<Meter>,
-        throttle: &Throttle,
+        request: &Request,
+        meter: &Arc<Mutex<Meter>>,
+        throttle: &Arc<Throttle>,
         signal: &mut watch::Receiver<Signal>,
     ) -> std::result::Result<(), Flow> {
         let link = Link::parse(original_url)?;
-        if session.is_none() && is_share_page(&link.parsed) {
-            return Err(Fault::BROWSER.into());
+        let session = request.session.as_deref();
+        let mut url = link.parsed;
+        if session.is_none() && is_share_page(&url) {
+            // Known share pages get one resolution pass: Drive links rewrite
+            // to their download endpoint directly; Drive/MediaFire pages are
+            // fetched once and resolved from the returned HTML inside `open`.
+            // Anything else is still requires_browser.
+            match self.resolver.rewrite(&url) {
+                Some(resolved) => url = resolved,
+                None if self.resolver.resolvable_page(&url) => {}
+                None => return Err(Fault::BROWSER.into()),
+            }
         }
         files::verify_directory(root)?;
         let mut opened = if let Some(part) = partial.take() {
-            let request = apply_session(
+            if part.segments.is_some() {
+                // Segmented resume: every unfinished segment reopens with a
+                // closed range plus If-Range inside drain_shared.
+                return self
+                    .resume_segmented(part, request, root, partial, meter, throttle, signal)
+                    .await;
+            }
+            let resume = apply_session(
                 self.range_client
                     .get(part.url.clone())
                     .header(header::RANGE, format!("bytes={}-", part.downloaded))
@@ -356,31 +616,81 @@ impl HttpEngine {
                     )
                     .header(header::ACCEPT_ENCODING, "identity"),
                 session,
+                &part.url,
             );
-            let response = request_or_stop(request.send(), signal).await?;
+            let response = request_or_stop(resume.send(), signal).await?;
             validate_range(&response, &part)?;
             Opened {
                 response,
                 partial: part,
             }
         } else {
-            self.open(&self.client, link.parsed, root, session, signal)
-                .await?
+            self.open(
+                &self.client,
+                url,
+                root,
+                session,
+                signal,
+                MAX_RESOLVE_HOPS,
+                Some(&request.rename),
+            )
+            .await?
         };
-        let result = drain(
-            &mut opened.response,
-            &mut opened.partial,
-            meter,
-            throttle,
-            signal,
-        )
-        .await;
+        opened.partial.rename = Some(request.rename.clone());
+        let segmented = self.segment(&mut opened.partial, request.connections)?;
+        let result = if segmented {
+            self.drain_shared(
+                Some(opened.response),
+                &mut opened.partial,
+                request,
+                meter,
+                throttle,
+                signal,
+            )
+            .await
+        } else {
+            drain(
+                &mut opened.response,
+                &mut opened.partial,
+                meter,
+                throttle,
+                signal,
+            )
+            .await
+        };
         *partial = Some(opened.partial);
         result
     }
 
+    /// Resume a paused segmented transfer: reopen every unfinished segment.
+    #[allow(clippy::too_many_arguments)]
+    async fn resume_segmented(
+        &self,
+        mut partial: Partial,
+        request: &Request,
+        root: &Path,
+        slot: &mut Option<Partial>,
+        meter: &Arc<Mutex<Meter>>,
+        throttle: &Arc<Throttle>,
+        signal: &mut watch::Receiver<Signal>,
+    ) -> std::result::Result<(), Flow> {
+        files::verify_directory(root)?;
+        let Some(shared) = partial.segments.clone() else {
+            return Err(Fault::ENGINE.into());
+        };
+        shared.release_all();
+        let result = self
+            .drain_shared(None, &mut partial, request, meter, throttle, signal)
+            .await;
+        *slot = Some(partial);
+        result
+    }
+
     /// Fresh GET with status, content, and sniffing checks; returns the open
-    /// response and the freshly written partial.
+    /// response and the freshly written partial. When the response is a web
+    /// page on a resolvable provider, up to `hops` resolution passes try to
+    /// turn it into the real file URL before giving up as requires_browser.
+    #[allow(clippy::too_many_arguments)]
     async fn open(
         &self,
         client: &Client,
@@ -388,10 +698,15 @@ impl HttpEngine {
         root: &Path,
         session: Option<&Session>,
         signal: &mut watch::Receiver<Signal>,
+        hops: u8,
+        rename: Option<&Rename>,
     ) -> std::result::Result<Opened, Flow> {
         let request = apply_session(
-            client.get(url).header(header::ACCEPT_ENCODING, "identity"),
+            client
+                .get(url.clone())
+                .header(header::ACCEPT_ENCODING, "identity"),
             session,
+            &url,
         );
         let mut response = request_or_stop(request.send(), signal).await?;
         match response.status() {
@@ -412,7 +727,12 @@ impl HttpEngine {
             mime.as_str(),
             "text/html" | "application/xhtml+xml" | "application/html"
         ) {
-            return Err(Fault::BROWSER.into());
+            let body = html_body(&mut response, Vec::new(), signal).await?;
+            return self
+                .resolve(
+                    client, &response, &body, root, session, signal, hops, rename,
+                )
+                .await;
         }
         if encoded(&response) {
             return Err(Fault::HTTP_ENCODING.into());
@@ -433,6 +753,9 @@ impl HttpEngine {
             .map(|name| percent_decode_str(name).decode_utf8_lossy().into_owned())
             .unwrap_or_else(|| "download".to_owned());
         let suggested = disposition_filename(disposition).unwrap_or(path_name);
+        let suggested = rename
+            .and_then(|rename| rename.lock().ok().and_then(|slot| slot.clone()))
+            .unwrap_or(suggested);
         let validator = resume_validator(response.headers());
         let mut prefix = Vec::with_capacity(1024);
         let mut remaining = None;
@@ -456,14 +779,21 @@ impl HttpEngine {
                 && std::str::from_utf8(&prefix).is_ok()
                 && prefix.iter().all(|&b| b >= b' ' || b.is_ascii_whitespace());
         if looks_like_html(&prefix) || unidentified_text {
-            return Err(Fault::BROWSER.into());
+            let body = html_body(&mut response, prefix, signal).await?;
+            return self
+                .resolve(
+                    client, &response, &body, root, session, signal, hops, rename,
+                )
+                .await;
         }
         let mut partial = Partial {
+            segments: None,
             output: Output::create(root, &suggested)?,
             downloaded: 0,
             total,
             validator,
             url: response.url().clone(),
+            rename: rename.cloned(),
         };
         partial.write(&prefix)?;
         if let Some(bytes) = remaining {
@@ -471,6 +801,371 @@ impl HttpEngine {
         }
         Ok(Opened { response, partial })
     }
+
+    /// One resolution hop: turn a returned HTML page into the file URL, or
+    /// report requires_browser. The resolved URL still goes through every
+    /// normal open check.
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve(
+        &self,
+        client: &Client,
+        response: &Response,
+        html: &str,
+        root: &Path,
+        session: Option<&Session>,
+        signal: &mut watch::Receiver<Signal>,
+        hops: u8,
+        rename: Option<&Rename>,
+    ) -> std::result::Result<Opened, Flow> {
+        if hops == 0 {
+            return Err(Fault::BROWSER.into());
+        }
+        let Some(target) = self.resolver.resolve(response.url(), html) else {
+            return Err(Fault::BROWSER.into());
+        };
+        Box::pin(self.open(client, target, root, session, signal, hops - 1, rename)).await
+    }
+
+    /// Decide whether this fresh partial should download over multiple
+    /// connections, and if so preallocate the file and build the segment
+    /// table: segment 0 covers the already-open 200 response, the rest are
+    /// split evenly (never smaller than 1 MiB).
+    fn segment(&self, partial: &mut Partial, connections: u8) -> std::result::Result<bool, Flow> {
+        if partial.segments.is_some() {
+            return Ok(true);
+        }
+        let Some(total) = partial.total else {
+            return Ok(false);
+        };
+        if connections < 2 || total < SEGMENT_MIN_TOTAL || partial.validator.is_none() {
+            return Ok(false);
+        }
+        let count = (usize::from(connections))
+            .min((total / SEGMENT_MIN_PART) as usize)
+            .max(1);
+        if count < 2 {
+            return Ok(false);
+        }
+        partial.output.preallocate(total)?;
+        let mut list = Vec::with_capacity(count + 8);
+        let step = total / count as u64;
+        for index in 0..count {
+            let start = index as u64 * step;
+            let end = if index == count - 1 {
+                total
+            } else {
+                (index as u64 + 1) * step
+            };
+            list.push(Segment {
+                start,
+                end,
+                position: if index == 0 {
+                    partial.downloaded
+                } else {
+                    start
+                },
+                held: index == 0,
+            });
+        }
+        partial.segments = Some(Arc::new(Segments {
+            table: Mutex::new(list),
+            file: partial.output.handle()?,
+            downloaded: AtomicU64::new(partial.downloaded),
+            total,
+        }));
+        Ok(true)
+    }
+
+    /// Drive every segment connection until the file is complete or the
+    /// signal stops the transfer. `response` is the already-open 200 stream
+    /// for segment 0 on a fresh start (None on a segmented resume). After
+    /// all workers exit, a single cleaner connection finishes whatever is
+    /// left — the job fails only when no connection can make progress.
+    async fn drain_shared(
+        &self,
+        response: Option<Response>,
+        partial: &mut Partial,
+        request: &Request,
+        meter: &Arc<Mutex<Meter>>,
+        throttle: &Arc<Throttle>,
+        signal: &mut watch::Receiver<Signal>,
+    ) -> std::result::Result<(), Flow> {
+        let Some(shared) = partial.segments.clone() else {
+            return Err(Fault::ENGINE.into());
+        };
+        let url = partial.url.clone();
+        let Some(validator) = partial.validator.clone() else {
+            return Err(Fault::RANGE_CHANGED.into());
+        };
+        let mut set = JoinSet::new();
+        let workers =
+            usize::from(request.connections).saturating_sub(usize::from(response.is_some()));
+        if let Some(response) = response {
+            set.spawn(run_primary(
+                response,
+                Arc::clone(&shared),
+                Arc::clone(meter),
+                Arc::clone(throttle),
+                signal.clone(),
+            ));
+        }
+        for _ in 0..workers.min(16) {
+            let mut worker = Worker {
+                engine: self.clone(),
+                shared: Arc::clone(&shared),
+                url: url.clone(),
+                session: request.session.clone(),
+                validator: validator.clone(),
+                meter: Arc::clone(meter),
+                throttle: Arc::clone(throttle),
+                signal: signal.clone(),
+            };
+            set.spawn(async move { worker.run().await });
+        }
+        let mut failure = None;
+        while let Some(result) = set.join_next().await {
+            let flow = match result {
+                Ok(Ok(())) => continue,
+                Ok(Err(flow)) => flow,
+                Err(_) => Flow::Error(Fault::ENGINE),
+            };
+            failure = Some(flow);
+            set.abort_all();
+            while set.join_next().await.is_some() {}
+            break;
+        }
+        if let Some(flow) = failure {
+            return Err(flow);
+        }
+        // No connection left alive but work remains: a single cleaner
+        // connection grinds through the remaining segments. The transfer
+        // fails only when even that cannot make progress.
+        let mut worker = Worker {
+            engine: self.clone(),
+            shared: Arc::clone(&shared),
+            url,
+            session: request.session.clone(),
+            validator,
+            meter: Arc::clone(meter),
+            throttle: Arc::clone(throttle),
+            signal: signal.clone(),
+        };
+        while !shared.complete() {
+            let before = shared.downloaded();
+            worker.run().await?;
+            if shared.complete() || shared.downloaded() == before {
+                break;
+            }
+        }
+        if shared.complete() {
+            Ok(())
+        } else {
+            Err(Fault::NETWORK.into())
+        }
+    }
+}
+
+/// Everything one range-connection worker needs, owned so it can run inside
+/// a JoinSet.
+struct Worker {
+    engine: HttpEngine,
+    shared: Arc<Segments>,
+    url: Url,
+    session: Option<Arc<Session>>,
+    validator: Validator,
+    meter: Arc<Mutex<Meter>>,
+    throttle: Arc<Throttle>,
+    signal: watch::Receiver<Signal>,
+}
+
+impl Worker {
+    /// Claim segments and fetch them until no work is claimable. Each failed
+    /// segment gets up to three retries with backoff; a segment that still
+    /// fails is released and this connection stops.
+    async fn run(&mut self) -> std::result::Result<(), Flow> {
+        while let Some((index, _, _)) = self.shared.acquire() {
+            let mut failures = 0usize;
+            loop {
+                match self.attempt(index).await {
+                    Ok(()) => break,
+                    Err(SegmentFail::Retry) => {
+                        failures += 1;
+                        if failures > 3 {
+                            self.shared.release(index);
+                            return Ok(());
+                        }
+                        take_or_stop(
+                            tokio::time::sleep(BACKOFF[failures.saturating_sub(1)]),
+                            &mut self.signal,
+                        )
+                        .await?;
+                    }
+                    Err(SegmentFail::Flow(flow)) => return Err(flow),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One range request for a segment, streaming until it reaches the
+    /// segment's current end — which work stealing may shrink mid-flight.
+    async fn attempt(&mut self, index: usize) -> std::result::Result<(), SegmentFail> {
+        let (position, end) = self.shared.bounds(index);
+        if position >= end {
+            return Ok(());
+        }
+        let request = apply_session(
+            self.engine
+                .range_client
+                .get(self.url.clone())
+                .header(header::RANGE, format!("bytes={position}-{}", end - 1))
+                .header(header::IF_RANGE, self.validator.value().clone())
+                .header(header::ACCEPT_ENCODING, "identity"),
+            self.session.as_deref(),
+            &self.url,
+        );
+        let mut response = request_or_stop(request.send(), &mut self.signal)
+            .await
+            .map_err(SegmentFail::classify)?;
+        match response.status() {
+            StatusCode::PARTIAL_CONTENT => {
+                validate_segment(&response, position, end, self.shared.total, &self.validator)
+                    .map_err(SegmentFail::Flow)?;
+            }
+            StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::INTERNAL_SERVER_ERROR
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT => return Err(SegmentFail::Retry),
+            _ => return Err(SegmentFail::Flow(Flow::Error(Fault::RANGE_CHANGED))),
+        }
+        loop {
+            let Some(mut chunk) = request_or_stop(response.chunk(), &mut self.signal)
+                .await
+                .map_err(SegmentFail::classify)?
+            else {
+                return Ok(());
+            };
+            while !chunk.is_empty() {
+                let (position, end) = self.shared.bounds(index);
+                if position >= end {
+                    return Ok(());
+                }
+                let count = ((end - position).min(chunk.len() as u64)) as usize;
+                self.shared
+                    .file_write(position, &chunk[..count])
+                    .map_err(|error| SegmentFail::Flow(Flow::Error(error)))?;
+                self.shared.advance(index, count as u64);
+                chunk = chunk.slice(count..);
+                update(&self.meter, segment_progress(&self.shared));
+                take_or_stop(self.throttle.take(count), &mut self.signal)
+                    .await
+                    .map_err(SegmentFail::classify)?;
+            }
+        }
+    }
+}
+
+/// Classify a segment-attempt failure: retryable transport/status problems
+/// versus job-level Flow (signal stop, RANGE_CHANGED, storage).
+enum SegmentFail {
+    Retry,
+    Flow(Flow),
+}
+
+impl SegmentFail {
+    fn classify(flow: Flow) -> Self {
+        match flow {
+            Flow::Error(Fault::NETWORK) => Self::Retry,
+            other => Self::Flow(other),
+        }
+    }
+}
+
+fn segment_progress(shared: &Segments) -> Progress {
+    let downloaded = shared.downloaded();
+    Progress {
+        downloaded,
+        total: Some(shared.total),
+        resumable: downloaded > 0 && downloaded < shared.total,
+    }
+}
+
+impl Segments {
+    fn file_write(&self, position: u64, bytes: &[u8]) -> Result<()> {
+        files::positional_write(&self.file, position, bytes)
+    }
+}
+
+/// The first connection: stream the already-open 200 response, writing its
+/// segment positionally. When it reaches its segment end and the next
+/// contiguous segment is still idle, absorb it and keep streaming — this is
+/// what lets the file finish on one connection when the server refuses all
+/// extra range connections.
+async fn run_primary(
+    mut response: Response,
+    shared: Arc<Segments>,
+    meter: Arc<Mutex<Meter>>,
+    throttle: Arc<Throttle>,
+    mut signal: watch::Receiver<Signal>,
+) -> std::result::Result<(), Flow> {
+    while let Some(mut chunk) = request_or_stop(response.chunk(), &mut signal).await? {
+        while !chunk.is_empty() {
+            let (position, end) = shared.bounds(0);
+            if position >= end && !shared.absorb_next(0) {
+                return Ok(());
+            }
+            let (position, end) = shared.bounds(0);
+            let count = ((end - position).min(chunk.len() as u64)) as usize;
+            shared.file_write(position, &chunk[..count])?;
+            shared.advance(0, count as u64);
+            chunk = chunk.slice(count..);
+            update(&meter, segment_progress(&shared));
+            take_or_stop(throttle.take(count), &mut signal).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Read up to 2 MiB of an HTML body for resolver parsing.
+async fn html_body(
+    response: &mut Response,
+    mut body: Vec<u8>,
+    signal: &mut watch::Receiver<Signal>,
+) -> std::result::Result<String, Flow> {
+    while body.len() < HTML_LIMIT {
+        let Some(chunk) = request_or_stop(response.chunk(), signal).await? else {
+            break;
+        };
+        let take = (HTML_LIMIT - body.len()).min(chunk.len());
+        body.extend_from_slice(&chunk[..take]);
+        if take < chunk.len() {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+/// A range segment's response must match exactly: 206, the precise
+/// Content-Range, the same resume validator, matching length, no encoding.
+fn validate_segment(
+    response: &Response,
+    position: u64,
+    end: u64,
+    total: u64,
+    validator: &Validator,
+) -> std::result::Result<(), Flow> {
+    let expected = format!("bytes {position}-{}/{total}", end - 1);
+    if text(response.headers(), header::CONTENT_RANGE) != expected
+        || !validator.matches(response)
+        || response
+            .content_length()
+            .is_some_and(|size| size != end - position)
+        || encoded(response)
+    {
+        return Err(Flow::Error(Fault::RANGE_CHANGED));
+    }
+    Ok(())
 }
 
 async fn drain(

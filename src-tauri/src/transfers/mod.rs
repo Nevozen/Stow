@@ -20,18 +20,19 @@ use crate::{
     library::{Library, Settings},
 };
 
-use engine::{Flow, HttpEngine, Meter, Outcome, Signal};
+use engine::{Flow, HttpEngine, Meter, Outcome, Request, Signal};
 pub(crate) use engine::{Opened, Progress, Session};
 pub(crate) use history::End;
 #[cfg(test)]
 pub use history::Source;
 use history::Work;
-pub use history::{Enqueued, Intent, Job, JobState, Preview};
+pub use history::{Enqueued, Intent, Job, JobState, Preview, Priority};
 use throttle::Throttle;
 
 struct Running {
     signal: watch::Sender<Signal>,
     meter: Arc<Mutex<Meter>>,
+    rename: engine::Rename,
 }
 
 impl Running {
@@ -71,12 +72,29 @@ pub struct Transfers {
 
 impl Transfers {
     pub fn open(library: Arc<Library>, default_directory: Option<PathBuf>) -> Result<Arc<Self>> {
+        Self::start(library, default_directory, HttpEngine::new())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_with_engine(
+        library: Arc<Library>,
+        default_directory: Option<PathBuf>,
+        engine: Result<HttpEngine>,
+    ) -> Result<Arc<Self>> {
+        Self::start(library, default_directory, engine)
+    }
+
+    fn start(
+        library: Arc<Library>,
+        default_directory: Option<PathBuf>,
+        engine: Result<HttpEngine>,
+    ) -> Result<Arc<Self>> {
         library.reconcile_jobs()?;
         let speed_limit = library.settings()?.speed_limit;
         Ok(Arc::new(Self {
             library,
             default_directory,
-            engine: HttpEngine::new(),
+            engine,
             queue: Mutex::new(Queue::default()),
             throttle: Arc::new(Throttle::new(speed_limit)),
             idle: Notify::new(),
@@ -111,6 +129,7 @@ impl Transfers {
         batch: Option<&str>,
         ids: &[String],
         intent: Intent,
+        priority: Priority,
     ) -> Result<Enqueued> {
         self.engine.as_ref().map_err(|error| *error)?;
         let mut queue = self.lock()?;
@@ -119,7 +138,25 @@ impl Transfers {
         }
         let settings = self.library.settings()?;
         let root = self.download_root()?;
-        let work = self.library.enqueue(batch, ids, intent, &root)?;
+        let mut work =
+            self.library
+                .enqueue(batch, ids, intent, &root, priority, settings.connections)?;
+        if settings.remember_sessions {
+            for work in &mut work {
+                if let Some(stored) = self.library.load_item_session(&work.item_id)? {
+                    let cookie_host = url::Url::parse(&stored.url)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_owned));
+                    work.session_url = Some(stored.url);
+                    work.session = Some(Arc::new(Session {
+                        cookie_host,
+                        cookie: stored.cookie,
+                        user_agent: stored.user_agent,
+                        referer: stored.referer,
+                    }));
+                }
+            }
+        }
         let started = work.len();
         let job_id = (started == 1).then(|| work[0].id.clone());
         queue.pending.extend(work);
@@ -160,6 +197,7 @@ impl Transfers {
     /// Adopt an opened browser takeover as a real download that starts
     /// immediately, bypassing the concurrency limit: the user already
     /// confirmed this exact file while the browser holds its copy.
+    #[allow(clippy::too_many_arguments)]
     pub fn adopt(
         self: &Arc<Self>,
         id: &str,
@@ -167,15 +205,51 @@ impl Transfers {
         host: &str,
         session: Arc<Session>,
         takeover: Takeover,
+        name: Option<String>,
+        priority: Priority,
     ) -> Result<()> {
         let mut queue = self.lock()?;
         if queue.closing {
             return Err(Fault::JOB_STATE);
         }
         let engine = self.engine.as_ref().map_err(|error| *error)?.clone();
+        let settings = self.library.settings()?;
+        let name = name
+            .as_deref()
+            .map(files::safe_filename)
+            .filter(|name| !name.is_empty());
         let initial = takeover.opened.partial.progress();
-        self.library
-            .begin_takeover_job(id, item_id, host, &takeover.directory, initial)?;
+        self.library.begin_takeover_job(
+            id,
+            item_id,
+            host,
+            &takeover.directory,
+            initial,
+            priority,
+            name.as_deref(),
+        )?;
+        if settings.remember_sessions {
+            self.library.save_item_session(
+                item_id,
+                &takeover.url,
+                &crate::sessions::SessionValues {
+                    cookie: session
+                        .cookie
+                        .as_ref()
+                        .and_then(|value| value.to_str().ok().map(str::to_owned)),
+                    user_agent: session
+                        .user_agent
+                        .as_ref()
+                        .and_then(|value| value.to_str().ok().map(str::to_owned)),
+                    referer: session
+                        .referer
+                        .as_ref()
+                        .and_then(|value| value.to_str().ok().map(str::to_owned)),
+                },
+            )?;
+        }
+        let rename = engine::Rename::default();
+        *rename.lock().unwrap_or_else(|error| error.into_inner()) = name.clone();
         let (signal, listen) = watch::channel(Signal::Run);
         let meter = Arc::new(Mutex::new(Meter::new(initial)));
         queue.running.insert(
@@ -183,25 +257,42 @@ impl Transfers {
             Running {
                 signal,
                 meter: Arc::clone(&meter),
+                rename: rename.clone(),
             },
         );
         let throttle = Arc::clone(&self.throttle);
         let transfers = Arc::clone(self);
-        let job = id.to_owned();
+        let request = Request {
+            url: takeover.url.clone(),
+            session_url: None,
+            session: Some(Arc::clone(&session)),
+            connections: settings.connections,
+            rename: rename.clone(),
+        };
         let work = Work {
-            id: job,
+            id: id.to_owned(),
+            item_id: item_id.to_owned(),
             url: takeover.url,
             directory: takeover.directory,
             partial: None,
             session: Some(session),
+            priority,
+            connections: settings.connections,
+            session_url: None,
+            rename,
         };
         tauri::async_runtime::spawn(async move {
             let outcome = engine
-                .follow(takeover.opened, &meter, &throttle, listen)
+                .follow(takeover.opened, &request, &meter, &throttle, listen)
                 .await;
             transfers.finish(work, outcome);
         });
         Ok(())
+    }
+
+    /// Fetch one job row (no live overlay) for file operations.
+    pub fn job(&self, id: &str) -> Result<Job> {
+        self.library.job(id)
     }
 
     pub fn jobs(&self) -> Result<Vec<Job>> {
@@ -440,6 +531,141 @@ impl Transfers {
         self.library.settings()
     }
 
+    /// Max parallel connections per download; applies to jobs started after
+    /// the change.
+    pub fn update_connections(&self, value: u8) -> Result<Settings> {
+        if !(1..=16).contains(&value) {
+            return Err(Fault::new(
+                "invalid_connections",
+                "Choose between 1 and 16 connections per download.",
+            ));
+        }
+        self.library.write(|tx| {
+            tx.execute(
+                "UPDATE settings SET connections = ?1 WHERE singleton = 1",
+                [value],
+            )?;
+            Ok(())
+        })?;
+        self.library.settings()
+    }
+
+    /// Reorder pending work: queued, downloading (no-op for the engine), and
+    /// paused http jobs. Persisted so the next pump sees it.
+    pub fn set_job_priority(&self, id: &str, priority: Priority) -> Result<()> {
+        self.library.set_job_priority(id, priority)?;
+        let mut queue = self.lock()?;
+        if let Some(work) = queue.pending.iter_mut().find(|work| work.id == id) {
+            work.priority = priority;
+        }
+        if let Some(work) = queue.paused.get_mut(id) {
+            work.priority = priority;
+        }
+        Ok(())
+    }
+
+    /// Rename: a completed managed file is renamed on disk in place (error
+    /// on collision); an active http job takes the name as its requested
+    /// name applied at publish. Returns the final or requested name.
+    pub fn rename_job(&self, id: &str, name: &str) -> Result<String> {
+        if name.trim().is_empty() {
+            return Err(Fault::new("invalid_name", "That name cannot be used."));
+        }
+        let name = files::safe_filename(name);
+        let job = self.library.job(id)?;
+        if job.state == JobState::Completed {
+            let path = job.path().ok_or(Fault::STORAGE)?;
+            if !files::is_managed_file(&job.directory, &path) {
+                return Err(Fault::STORAGE);
+            }
+            let target = path.parent().ok_or(Fault::STORAGE)?.join(&name);
+            if target != path {
+                // A case-only change (File.zip -> file.zip) names the same
+                // file on a case-insensitive file system; allow it.
+                let same_file = target
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&path.to_string_lossy());
+                if !same_file && target.exists() {
+                    return Err(Fault::new(
+                        "name_taken",
+                        "A file with that name already exists.",
+                    ));
+                }
+                std::fs::rename(&path, &target).map_err(files::storage)?;
+                self.library.update_job_location(id, &target)?;
+            }
+            return Ok(name);
+        }
+        if job.state.is_active() && job.source == history::Source::Http {
+            self.library.set_requested_name(id, &name)?;
+            let queue = self.lock()?;
+            if let Some(running) = queue.running.get(id) {
+                *running
+                    .rename
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(name.clone());
+            } else if let Some(work) = queue.pending.iter().find(|work| work.id == id) {
+                *work
+                    .rename
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(name.clone());
+            } else if let Some(work) = queue.paused.get(id) {
+                *work
+                    .rename
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(name.clone());
+            }
+            return Ok(name);
+        }
+        Err(Fault::JOB_STATE)
+    }
+
+    /// Move a completed managed file to a chosen directory, numbering on
+    /// collision, then point the job at its new location.
+    pub fn move_job_file(&self, id: &str, destination: &std::path::Path) -> Result<Job> {
+        let job = self.library.job(id)?;
+        if job.state != JobState::Completed {
+            return Err(Fault::JOB_STATE);
+        }
+        let path = job.path().ok_or(Fault::STORAGE)?;
+        if !files::is_managed_file(&job.directory, &path) {
+            return Err(Fault::STORAGE);
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Fault::STORAGE)?
+            .to_owned();
+        let target = files::relocate(&path, destination, &name)?;
+        self.library.update_job_location(id, &target)
+    }
+
+    /// Remove non-active jobs from the list. With `delete_files`, managed
+    /// completed files go to the Recycle Bin; a job whose file cannot be
+    /// recycled keeps its row and the call reports the error.
+    pub fn remove_jobs(&self, ids: &[String], delete_files: bool) -> Result<u32> {
+        let candidates = self.library.removable_jobs(ids)?;
+        let mut removed = Vec::with_capacity(candidates.len());
+        let mut failure = None;
+        for job in candidates {
+            if delete_files
+                && job.state == JobState::Completed
+                && let Some(path) = job.path()
+                && files::is_managed_file(&job.directory, &path)
+                && let Err(error) = files::recycle(&path)
+            {
+                failure = failure.or(Some(error));
+                continue;
+            }
+            removed.push(job.id);
+        }
+        self.library.delete_jobs(&removed)?;
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(removed.len() as u32),
+        }
+    }
+
     pub fn update_speed_limit(&self, value: Option<u64>) -> Result<Settings> {
         if value.is_some_and(|rate| !(16_384..=1_073_741_824).contains(&rate)) {
             return Err(Fault::new(
@@ -463,6 +689,12 @@ impl Transfers {
             return Ok(());
         }
         let engine = self.engine.as_ref().map_err(|error| *error)?;
+        // Highest priority first, FIFO within a priority — a stable sort.
+        // Running jobs are never preempted.
+        queue
+            .pending
+            .make_contiguous()
+            .sort_by_key(|work| std::cmp::Reverse(work.priority.value()));
         while queue.running.len() < usize::from(limit) {
             let Some(work) = queue.pending.pop_front() else {
                 break;
@@ -481,6 +713,15 @@ impl Transfers {
                 queue.pending.push_front(work);
                 return Err(error);
             }
+            // A name requested while queued/paused applies at publish.
+            if let Ok(job) = self.library.job(&work.id)
+                && let Some(name) = job.requested_name
+            {
+                *work
+                    .rename
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(name);
+            }
             let (signal, listen) = watch::channel(Signal::Run);
             let meter = Arc::new(Mutex::new(Meter::new(initial)));
             queue.running.insert(
@@ -488,40 +729,33 @@ impl Transfers {
                 Running {
                     signal,
                     meter: Arc::clone(&meter),
+                    rename: work.rename.clone(),
                 },
             );
             let engine = engine.clone();
             let throttle = Arc::clone(&self.throttle);
             let transfers = Arc::clone(self);
             tauri::async_runtime::spawn(async move {
-                let Work {
-                    id,
-                    url,
-                    directory,
-                    partial,
-                    session,
-                } = work;
+                let mut work = work;
+                let request = Request {
+                    url: work.url.clone(),
+                    session_url: work.session_url.clone(),
+                    session: work.session.clone(),
+                    connections: work.connections,
+                    rename: work.rename.clone(),
+                };
+                let directory = work.directory.clone();
                 let outcome = engine
                     .receive(
-                        &url,
+                        request,
                         &directory,
-                        partial,
-                        session.as_deref(),
+                        work.partial.take(),
                         &meter,
                         &throttle,
                         listen,
                     )
                     .await;
-                transfers.finish(
-                    Work {
-                        id,
-                        url,
-                        directory,
-                        partial: None,
-                        session,
-                    },
-                    outcome,
-                );
+                transfers.finish(work, outcome);
             });
         }
         Ok(())
@@ -600,17 +834,24 @@ impl Transfers {
                 }
                 result
             }
-            (_, Outcome::Error(error)) => self.change(
-                &id,
-                JobState::Downloading,
-                if error == Fault::BROWSER {
-                    JobState::RequiresBrowser
-                } else {
-                    JobState::Failed
-                },
-                progress,
-                Some(error),
-            ),
+            (_, Outcome::Error(error)) => {
+                // A saved or adopted session that now yields a web page is
+                // stale: drop it so the next start asks the browser again.
+                if error == Fault::BROWSER && work.session.is_some() {
+                    let _ = self.library.forget_sessions(Some(&work.item_id));
+                }
+                self.change(
+                    &id,
+                    JobState::Downloading,
+                    if error == Fault::BROWSER {
+                        JobState::RequiresBrowser
+                    } else {
+                        JobState::Failed
+                    },
+                    progress,
+                    Some(error),
+                )
+            }
             (_, Outcome::Stopped) => self.change(
                 &id,
                 JobState::Downloading,

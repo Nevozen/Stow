@@ -116,8 +116,11 @@ pub fn update_preferences(
     window: WebviewWindow,
     theme: Option<Theme>,
     layout: Option<Layout>,
+    overview_layout: Option<Layout>,
 ) -> Result<Settings> {
-    let settings = state.get()?.update_preferences(theme, layout)?;
+    let settings = state
+        .get()?
+        .update_preferences(theme, layout, overview_layout)?;
     if theme.is_some() {
         apply_chrome_theme(&window, settings.theme);
     }

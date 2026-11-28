@@ -4,9 +4,8 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::{
     browser::BrowserState,
-    commands::LibraryState,
     fault::{Fault, Result},
-    transfers::{Enqueued, Intent, Job, Preview, Transfers},
+    transfers::{Enqueued, Intent, Job, Preview, Priority, Transfers},
 };
 
 pub struct TransferState(pub Result<Arc<Transfers>>);
@@ -49,8 +48,11 @@ pub fn start_item(
     state: State<'_, TransferState>,
     item_id: String,
     intent: Intent,
+    priority: Option<Priority>,
 ) -> Result<Enqueued> {
-    state.get()?.enqueue(None, &[item_id], intent)
+    state
+        .get()?
+        .enqueue(None, &[item_id], intent, priority.unwrap_or_default())
 }
 
 #[tauri::command]
@@ -67,8 +69,14 @@ pub fn start_batch(
     state: State<'_, TransferState>,
     batch_id: String,
     ids: Vec<String>,
+    priority: Option<Priority>,
 ) -> Result<Enqueued> {
-    state.get()?.enqueue(Some(&batch_id), &ids, Intent::Start)
+    state.get()?.enqueue(
+        Some(&batch_id),
+        &ids,
+        Intent::Start,
+        priority.unwrap_or_default(),
+    )
 }
 
 #[tauri::command]
@@ -125,8 +133,28 @@ pub fn resume_all(
 }
 
 #[tauri::command]
-pub fn clear_jobs(state: State<'_, LibraryState>, ids: Vec<String>) -> Result<u32> {
-    state.get()?.clear_jobs(&ids)
+pub fn remove_jobs(
+    state: State<'_, TransferState>,
+    ids: Vec<String>,
+    delete_files: Option<bool>,
+) -> Result<u32> {
+    state
+        .get()?
+        .remove_jobs(&ids, delete_files.unwrap_or(false))
+}
+
+#[tauri::command]
+pub fn set_job_priority(
+    state: State<'_, TransferState>,
+    id: String,
+    priority: Priority,
+) -> Result<()> {
+    state.get()?.set_job_priority(&id, priority)
+}
+
+#[tauri::command]
+pub fn rename_job(state: State<'_, TransferState>, id: String, name: String) -> Result<String> {
+    state.get()?.rename_job(&id, &name)
 }
 
 #[tauri::command]

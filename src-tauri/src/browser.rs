@@ -16,7 +16,7 @@ use crate::{
     fault::{Fault, Result},
     library::{Library, new_id},
     link::{Link, is_http, safe_character},
-    transfers::{End, Job, JobState, Progress, Session, Takeover, Transfers, files},
+    transfers::{End, Job, JobState, Priority, Progress, Session, Takeover, Transfers, files},
 };
 
 const ARM_TIMEOUT: Duration = Duration::from_secs(180);
@@ -40,6 +40,9 @@ struct Capture {
     origin: Url,
     deadline: Instant,
     stage: Stage,
+    /// User-requested file name and queue priority chosen at the prompt.
+    name: Option<String>,
+    priority: Priority,
 }
 
 struct Offer {
@@ -182,6 +185,8 @@ impl Browser {
             origin,
             deadline: Instant::now() + ARM_TIMEOUT,
             stage: Stage::Armed,
+            name: None,
+            priority: Priority::Normal,
         });
         Ok((id, url))
     }
@@ -345,6 +350,29 @@ impl Browser {
                         }
                         _ => None,
                     };
+                    // A name chosen at the prompt applies to the completed
+                    // file in place; on any collision/failure the browser's
+                    // own name stays.
+                    let file = file.map(|file| {
+                        let name = entry.name.as_deref().map(files::safe_filename);
+                        let Some(name) = name.filter(|name| !name.is_empty()) else {
+                            return file;
+                        };
+                        if file.path.file_name().and_then(|name| name.to_str()) == Some(&name) {
+                            return file;
+                        }
+                        let directory = match file.path.parent() {
+                            Some(directory) => directory.to_owned(),
+                            None => return file,
+                        };
+                        match files::relocate(&file.path, &directory, &name) {
+                            Ok(path) => files::Published {
+                                path,
+                                bytes: file.bytes,
+                            },
+                            Err(_) => file,
+                        }
+                    });
                     let (state, fault) = match outcome {
                         Outcome::Complete if file.is_some() => (JobState::Completed, None),
                         Outcome::Complete => (JobState::Failed, Some(Fault::STORAGE)),
@@ -380,8 +408,13 @@ impl Browser {
             Stage::Sending(offer) | Stage::Validating(offer) => offer,
             _ => return Err(Fault::JOB_STATE),
         };
-        self.library
-            .begin_browser_job(id, &entry.item_id, &offer.prompt.host, offer.progress)?;
+        self.library.begin_browser_job(
+            id,
+            &entry.item_id,
+            &offer.prompt.host,
+            offer.progress,
+            entry.priority,
+        )?;
         entry.stage = Stage::Tracking {
             progress: offer.progress,
             paused: false,
@@ -421,7 +454,15 @@ impl Browser {
         let adopted = takeover.is_some_and(|takeover| {
             self.transfers.as_ref().is_ok_and(|transfers| {
                 transfers
-                    .adopt(id, &entry.item_id, &offer.prompt.host, session, takeover)
+                    .adopt(
+                        id,
+                        &entry.item_id,
+                        &offer.prompt.host,
+                        session,
+                        takeover,
+                        entry.name.clone(),
+                        entry.priority,
+                    )
                     .is_ok()
             })
         });
@@ -432,7 +473,13 @@ impl Browser {
         }
     }
 
-    fn decide(&self, id: &str, accept: bool) -> Result<()> {
+    fn decide(
+        &self,
+        id: &str,
+        accept: bool,
+        filename: Option<String>,
+        priority: Option<Priority>,
+    ) -> Result<()> {
         let mut capture = self.lock()?;
         let entry = capture
             .as_mut()
@@ -445,6 +492,8 @@ impl Browser {
             *capture = None;
             return Ok(());
         }
+        entry.name = filename;
+        entry.priority = priority.unwrap_or(Priority::Normal);
         if offer.controls >= 2 {
             entry.deadline = Instant::now() + VALIDATE_TIMEOUT + PROMPT_TIMEOUT;
             entry.stage = Stage::Sending(Offer {
@@ -459,6 +508,7 @@ impl Browser {
                 &entry.item_id,
                 &offer.prompt.host,
                 offer.progress,
+                entry.priority,
             )?;
             entry.stage = Stage::Tracking {
                 progress: offer.progress,
@@ -661,9 +711,11 @@ fn session_request(
             Some(HeaderValue::from_str(&origin.origin().ascii_serialization()).ok()?)
         }
     };
+    let cookie_host = link.parsed.host_str().map(str::to_owned);
     Some((
         link.parsed,
         Arc::new(Session {
+            cookie_host,
             cookie,
             user_agent,
             referer,
@@ -756,19 +808,21 @@ pub fn decide_browser_download(
     state: State<'_, BrowserState>,
     id: String,
     accept: bool,
+    filename: Option<String>,
+    priority: Option<Priority>,
 ) -> Result<()> {
     state
         .0
         .as_ref()
         .map_err(|error| *error)?
-        .decide(&id, accept)
+        .decide(&id, accept, filename, priority)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::transfers::{
-        Intent, Source,
+        Intent, Priority, Source,
         testkit::{dribble, payload, read_request, wait_job},
     };
     use std::{io::Write, net::TcpListener};
@@ -838,7 +892,7 @@ mod tests {
     /// Accept a protocol v2 prompt and send the transfer; returns the first
     /// non-wait poll reply (Release on adoption, Run on fallback).
     fn transfer(bridge: &Arc<Browser>, id: &str, url: &str, cookie: &str) -> Reply {
-        bridge.decide(id, true).unwrap();
+        bridge.decide(id, true, None, None).unwrap();
         assert_eq!(bridge.message(id, Request::Poll).unwrap().0, Reply::Send);
         assert_eq!(
             bridge
@@ -896,7 +950,7 @@ mod tests {
         bridge.disconnect(&id);
         assert!(bridge.armed());
         let id = offer(&bridge, &item);
-        bridge.decide(&id, false).unwrap();
+        bridge.decide(&id, false, None, None).unwrap();
         assert_eq!(bridge.message(&id, Request::Poll).unwrap().0, Reply::Leave);
         assert!(library.jobs().unwrap().is_empty());
     }
@@ -910,11 +964,18 @@ mod tests {
             ..
         } = fixture();
         let id = offer(&bridge, &item);
-        bridge.decide(&id, true).unwrap();
+        bridge.decide(&id, true, None, None).unwrap();
         let root = tempfile::tempdir().unwrap();
         assert!(
             library
-                .enqueue(None, &[item], Intent::Start, root.path())
+                .enqueue(
+                    None,
+                    &[item],
+                    Intent::Start,
+                    root.path(),
+                    Priority::Normal,
+                    8
+                )
                 .unwrap()
                 .is_empty()
         );
@@ -951,7 +1012,7 @@ mod tests {
         let path = files::directory(root.path()).unwrap().join("course.zip");
         std::fs::write(&path, b"1234").unwrap();
         let id = offer(&bridge, &item);
-        bridge.decide(&id, true).unwrap();
+        bridge.decide(&id, true, None, None).unwrap();
         assert_eq!(
             bridge
                 .message(
@@ -1057,6 +1118,11 @@ mod tests {
         fixture.join().unwrap();
         assert_eq!(std::fs::read(done.path().unwrap()).unwrap(), body);
         assert_eq!(library.jobs().unwrap().len(), 1);
+        #[cfg(windows)]
+        assert!(
+            library.load_item_session(&item).unwrap().is_some(),
+            "a successful takeover should save the session"
+        );
     }
 
     #[test]
@@ -1112,7 +1178,7 @@ mod tests {
             ..
         } = fixture_with(DRIVE_ITEM, "Course archive");
         let id = offer_at(&bridge, &item, DRIVE_CLAIM, origin, 2);
-        bridge.decide(&id, true).unwrap();
+        bridge.decide(&id, true, None, None).unwrap();
         assert_eq!(bridge.message(&id, Request::Poll).unwrap().0, Reply::Send);
         assert_eq!(
             bridge
@@ -1176,7 +1242,12 @@ mod tests {
             .unwrap()
             .id;
         transfers
-            .enqueue(None, std::slice::from_ref(&queued), Intent::Start)
+            .enqueue(
+                None,
+                std::slice::from_ref(&queued),
+                Intent::Start,
+                Priority::Normal,
+            )
             .unwrap();
         wait_job(&transfers, |job| job.state == JobState::Downloading);
         // With concurrency 1 occupied, the takeover still starts immediately.

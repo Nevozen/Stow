@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -59,8 +59,27 @@ impl Output {
         })
     }
 
-    pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        self.partial.write_all(bytes).map_err(storage)
+    /// Grow the partial file to the declared total up front so segmented
+    /// connections can write disjoint ranges positionally.
+    pub fn preallocate(&self, len: u64) -> Result<()> {
+        self.partial.as_file().set_len(len).map_err(storage)
+    }
+
+    /// Positional write used by segmented connections. Writes the whole
+    /// buffer starting at `offset` without moving the file cursor.
+    pub fn write_at(&self, offset: u64, bytes: &[u8]) -> Result<()> {
+        positional_write(self.partial.as_file(), offset, bytes)
+    }
+
+    /// A second handle into the partial file for concurrent writers. Callers
+    /// must drop all clones before the Output itself is dropped.
+    pub fn handle(&self) -> Result<File> {
+        self.partial.as_file().try_clone().map_err(storage)
+    }
+
+    /// Replace the publish-time file name with a sanitized user request.
+    pub fn set_name(&mut self, name: &str) {
+        self.filename = safe_filename(name);
     }
 
     pub fn publish(self, bytes: u64) -> Result<Published> {
@@ -110,6 +129,83 @@ pub fn is_managed_file(root: &Path, path: &Path) -> bool {
         })
 }
 
+/// Move a managed file into another managed directory without overwriting.
+/// Same-volume renames are atomic; across volumes it copies, verifies the
+/// size, flushes, then removes the source. Returns the final path.
+pub fn relocate(source: &Path, target_root: &Path, name: &str) -> Result<PathBuf> {
+    let root = directory(target_root)?;
+    let size = fs::metadata(source).map_err(storage)?.len();
+    for index in 0..10_000 {
+        let path = root.join(numbered(name, index));
+        // fs::rename/fs::copy replace existing files on both platforms, so
+        // the collision check must happen up front.
+        match path.try_exists() {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(error) => return Err(storage(error)),
+        }
+        match fs::rename(source, &path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error)
+                if error.raw_os_error() == Some(17)
+                    || error.kind() == io::ErrorKind::CrossesDevices =>
+            {
+                fs::copy(source, &path).map_err(storage)?;
+                let copied = fs::metadata(&path).map_err(storage)?.len();
+                if copied != size {
+                    let _ = fs::remove_file(&path);
+                    return Err(Fault::STORAGE);
+                }
+                fs::File::open(&path)
+                    .and_then(|file| file.sync_all())
+                    .map_err(storage)?;
+                fs::remove_file(source).map_err(storage)?;
+                return Ok(path);
+            }
+            Err(error) => return Err(storage(error)),
+        }
+    }
+    Err(Fault::STORAGE)
+}
+
+/// Send a managed file to the Recycle Bin. Never falls back to permanent
+/// deletion: callers must keep the library row when this fails.
+#[cfg(windows)]
+pub fn recycle(path: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
+        SHFileOperationW,
+    };
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    wide.push(0);
+    let mut operation = SHFILEOPSTRUCTW {
+        hwnd: std::ptr::null_mut(),
+        wFunc: FO_DELETE,
+        pFrom: wide.as_ptr(),
+        pTo: std::ptr::null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16,
+        fAnyOperationsAborted: 0,
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: std::ptr::null(),
+    };
+    let result = unsafe { SHFileOperationW(&mut operation) };
+    if result != 0 || operation.fAnyOperationsAborted != 0 {
+        return Err(Fault::new(
+            "recycle_failed",
+            "Windows could not send this file to the Recycle Bin.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn recycle(_path: &Path) -> Result<()> {
+    Err(Fault::STORAGE)
+}
+
 #[cfg(windows)]
 fn lock_directory(path: &Path) -> Result<File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -132,7 +228,38 @@ fn lock_directory(path: &Path) -> Result<File> {
     Ok(lease)
 }
 
-fn storage(error: io::Error) -> Fault {
+/// Write the whole buffer at `offset` on `file` without moving the cursor.
+pub(crate) fn positional_write(file: &File, offset: u64, bytes: &[u8]) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut written = 0;
+        while written < bytes.len() {
+            written += file
+                .seek_write(&bytes[written..], offset + written as u64)
+                .map_err(storage)?;
+        }
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        let mut written = 0;
+        while written < bytes.len() {
+            written += file
+                .write_at(&bytes[written..], offset + written as u64)
+                .map_err(storage)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (file, offset, bytes);
+        Err(Fault::STORAGE)
+    }
+}
+
+pub(crate) fn storage(error: io::Error) -> Fault {
     if error.kind() == io::ErrorKind::PermissionDenied {
         Fault::DIRECTORY_PERMISSION
     } else {
@@ -140,7 +267,7 @@ fn storage(error: io::Error) -> Fault {
     }
 }
 
-fn safe_filename(input: &str) -> String {
+pub(crate) fn safe_filename(input: &str) -> String {
     let clean: String = input
         .chars()
         .map(|c| {
@@ -198,7 +325,7 @@ fn split_extension(name: &str) -> (&str, &str) {
     }
 }
 
-fn numbered(name: &str, number: u32) -> String {
+pub(crate) fn numbered(name: &str, number: u32) -> String {
     if number == 0 {
         return name.to_owned();
     }
@@ -226,8 +353,8 @@ mod tests {
     fn publishing_never_overwrites_an_existing_file_and_removes_partial() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("archive.zip"), b"keep me").unwrap();
-        let mut output = Output::create(&directory(root.path()).unwrap(), "archive.zip").unwrap();
-        output.write(b"payload").unwrap();
+        let output = Output::create(&directory(root.path()).unwrap(), "archive.zip").unwrap();
+        output.write_at(0, b"payload").unwrap();
         let path = output.publish(7).unwrap().path;
         assert_eq!(path.file_name().unwrap(), "archive (1).zip");
         assert_eq!(fs::read(path).unwrap(), b"payload");

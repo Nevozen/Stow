@@ -14,13 +14,14 @@ use crate::{
     link::{Link, name},
 };
 
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
-const BATCH_COLUMNS: &str = "b.id, b.name, b.updated_at, \
+const BATCH_COLUMNS: &str = "b.id, b.name, b.updated_at, b.thumbnail, \
     (SELECT count(*) FROM items i WHERE i.batch_id = b.id),
     (SELECT count(*) FROM items i WHERE i.batch_id = b.id AND EXISTS(
         SELECT 1 FROM download_jobs j WHERE j.item_id = i.id AND j.state = 'completed'))";
-const ITEM_COLUMNS: &str = "id, display_label, host, known_size_bytes";
+const ITEM_COLUMNS: &str = "id, display_label, host, known_size_bytes, \
+    EXISTS(SELECT 1 FROM item_sessions s WHERE s.item_id = items.id)";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +29,8 @@ pub struct Batch {
     pub id: String,
     pub name: String,
     pub updated_at: String,
+    /// Opaque cache key (the stored thumbnail's file name), never a path.
+    pub thumbnail: Option<String>,
     pub item_count: u32,
     pub completed_count: u32,
 }
@@ -39,6 +42,7 @@ pub struct Item {
     pub display_label: String,
     pub host: String,
     pub known_size_bytes: Option<i64>,
+    pub has_session: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -89,17 +93,25 @@ pub struct Settings {
     pub download_directory: Option<String>,
     pub concurrency: u8,
     pub speed_limit: Option<u64>,
+    pub connections: u8,
+    pub remember_sessions: bool,
+    pub overview_layout: Layout,
 }
 
 pub struct Library {
     database: Mutex<Connection>,
+    thumbnails: Option<std::path::PathBuf>,
     _lease: Option<File>,
 }
 
 impl Library {
     #[cfg(test)]
     pub fn open(path: &Path) -> Result<Self> {
-        Self::open_inner(path, None)
+        let thumbnails = path
+            .parent()
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .map(|directory| directory.join("thumbnails"));
+        Self::open_inner(path, None, thumbnails)
     }
 
     pub fn open_exclusive(path: &Path) -> Result<Self> {
@@ -113,10 +125,15 @@ impl Library {
             std::fs::TryLockError::WouldBlock => Fault::ALREADY_OPEN,
             _ => Fault::LIBRARY,
         })?;
-        Self::open_inner(path, Some(lease))
+        let thumbnails = path.parent().map(|directory| directory.join("thumbnails"));
+        Self::open_inner(path, Some(lease), thumbnails)
     }
 
-    fn open_inner(path: &Path, lease: Option<File>) -> Result<Self> {
+    fn open_inner(
+        path: &Path,
+        lease: Option<File>,
+        thumbnails: Option<std::path::PathBuf>,
+    ) -> Result<Self> {
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(Duration::from_secs(2))?;
@@ -141,9 +158,14 @@ impl Library {
             tx.execute_batch(include_str!("../migrations/004-speed-limit.sql"))?;
             tx.pragma_update(None, "user_version", 4)?;
         }
+        if version < 5 {
+            tx.execute_batch(include_str!("../migrations/005-power.sql"))?;
+            tx.pragma_update(None, "user_version", 5)?;
+        }
         tx.commit()?;
         Ok(Self {
             database: Mutex::new(conn),
+            thumbnails,
             _lease: lease,
         })
     }
@@ -198,7 +220,7 @@ impl Library {
     }
 
     pub fn delete_batch(&self, id: &str, confirmed: bool) -> Result<()> {
-        self.write(|tx| {
+        let thumbnail = self.write(|tx| {
             Self::assert_no_active_job(tx, id, true)?;
             let has_links: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM items WHERE batch_id = ?1)",
@@ -208,8 +230,17 @@ impl Library {
             if has_links && !confirmed {
                 return Err(Fault::CONFIRM_DELETE);
             }
-            exists(tx.execute("DELETE FROM batches WHERE id = ?1", [id])?)
-        })
+            let thumbnail: Option<String> =
+                tx.query_row("SELECT thumbnail FROM batches WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })?;
+            exists(tx.execute("DELETE FROM batches WHERE id = ?1", [id])?)?;
+            Ok(thumbnail)
+        })?;
+        if let Some(file) = thumbnail {
+            self.delete_thumbnail_file(&file);
+        }
+        Ok(())
     }
 
     pub fn detail(&self, batch_id: &str) -> Result<BatchDetail> {
@@ -324,14 +355,157 @@ impl Library {
         &self,
         theme: Option<Theme>,
         layout: Option<Layout>,
+        overview_layout: Option<Layout>,
     ) -> Result<Settings> {
         self.write(|tx| {
             tx.execute(
-                "UPDATE settings SET theme = coalesce(?1, theme), layout = coalesce(?2, layout) WHERE singleton = 1",
-                params![theme, layout],
+                "UPDATE settings SET theme = coalesce(?1, theme), layout = coalesce(?2, layout),
+                    overview_layout = coalesce(?3, overview_layout) WHERE singleton = 1",
+                params![theme, layout, overview_layout],
             )?;
             settings(tx)
         })
+    }
+
+    pub fn update_remember_sessions(&self, value: bool) -> Result<Settings> {
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE settings SET remember_sessions = ?1 WHERE singleton = 1",
+                [value],
+            )?;
+            if !value {
+                tx.execute("DELETE FROM item_sessions", [])?;
+            }
+            Ok(())
+        })?;
+        self.settings()
+    }
+
+    pub fn forget_sessions(&self, item_id: Option<&str>) -> Result<()> {
+        self.write(|tx| {
+            if let Some(item_id) = item_id {
+                tx.execute("DELETE FROM item_sessions WHERE item_id = ?1", [item_id])?;
+            } else {
+                tx.execute("DELETE FROM item_sessions", [])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Store a browser-takeover session for later direct downloads. The
+    /// secret is DPAPI-encrypted; nothing is written on platforms where the
+    /// protector is unavailable. Never logged.
+    pub fn save_item_session(
+        &self,
+        item_id: &str,
+        url: &str,
+        session: &crate::sessions::SessionValues,
+    ) -> Result<()> {
+        let Some(secret) = crate::sessions::protect(url, session) else {
+            return Ok(());
+        };
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO item_sessions (item_id, secret) VALUES (?1, ?2)
+                 ON CONFLICT(item_id) DO UPDATE SET secret = excluded.secret, saved_at = excluded.saved_at",
+                params![item_id, secret],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Load a saved session, if any. Returns the saved URL and headers.
+    pub(crate) fn load_item_session(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<crate::sessions::StoredSession>> {
+        let secret: Option<Vec<u8>> = self
+            .lock()?
+            .query_row(
+                "SELECT secret FROM item_sessions WHERE item_id = ?1",
+                [item_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match secret {
+            Some(secret) => Ok(crate::sessions::unprotect(&secret)),
+            None => Ok(None),
+        }
+    }
+
+    /// Copy a user-picked image into the managed thumbnails folder and point
+    /// the batch at it. Returns the opaque thumbnail key stored on the batch.
+    pub fn save_thumbnail(&self, batch_id: &str, source: &Path) -> Result<String> {
+        let directory = self.thumbnails.as_ref().ok_or(Fault::LIBRARY)?;
+        let kind = crate::thumbnails::inspect(source)?;
+        let name = format!("{batch_id}-{}.{}", new_id(), kind.extension());
+        std::fs::create_dir_all(directory).map_err(|_| Fault::LIBRARY)?;
+        std::fs::copy(source, directory.join(&name)).map_err(|_| Fault::STORAGE)?;
+        let previous = self.write(|tx| {
+            let previous: Option<String> = tx.query_row(
+                "SELECT thumbnail FROM batches WHERE id = ?1",
+                [batch_id],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "UPDATE batches SET thumbnail = ?2 WHERE id = ?1",
+                params![batch_id, name],
+            )?;
+            Ok(previous)
+        })?;
+        if let Some(previous) = previous {
+            self.delete_thumbnail_file(&previous);
+        }
+        Ok(name)
+    }
+
+    pub fn remove_thumbnail(&self, batch_id: &str) -> Result<()> {
+        let previous = self.write(|tx| {
+            let previous: Option<String> = tx.query_row(
+                "SELECT thumbnail FROM batches WHERE id = ?1",
+                [batch_id],
+                |row| row.get(0),
+            )?;
+            exists(tx.execute(
+                "UPDATE batches SET thumbnail = NULL WHERE id = ?1",
+                [batch_id],
+            )?)?;
+            Ok(previous)
+        })?;
+        if let Some(previous) = previous {
+            self.delete_thumbnail_file(&previous);
+        }
+        Ok(())
+    }
+
+    /// Render the stored thumbnail as a data URL for the renderer, or None.
+    pub fn thumbnail_data(&self, batch_id: &str) -> Result<Option<String>> {
+        let Some(directory) = &self.thumbnails else {
+            return Ok(None);
+        };
+        let name: Option<String> = self.lock()?.query_row(
+            "SELECT thumbnail FROM batches WHERE id = ?1",
+            [batch_id],
+            |row| row.get(0),
+        )?;
+        let Some(name) = name else {
+            return Ok(None);
+        };
+        if name.contains(['/', '\\']) || name.contains("..") {
+            return Ok(None);
+        }
+        let path = directory.join(&name);
+        let data = std::fs::read(&path).map_err(|_| Fault::STORAGE)?;
+        Ok(Some(crate::thumbnails::data_url(&name, &data)))
+    }
+
+    fn delete_thumbnail_file(&self, name: &str) {
+        if let Some(directory) = &self.thumbnails
+            && !name.contains(['/', '\\'])
+            && !name.contains("..")
+        {
+            let _ = std::fs::remove_file(directory.join(name));
+        }
     }
 }
 
@@ -360,8 +534,9 @@ fn batch_from_row(row: &Row<'_>) -> rusqlite::Result<Batch> {
         id: row.get(0)?,
         name: row.get(1)?,
         updated_at: row.get(2)?,
-        item_count: row.get(3)?,
-        completed_count: row.get(4)?,
+        thumbnail: row.get(3)?,
+        item_count: row.get(4)?,
+        completed_count: row.get(5)?,
     })
 }
 
@@ -379,6 +554,7 @@ fn item_from_row(row: &Row<'_>) -> rusqlite::Result<Item> {
         display_label: row.get(1)?,
         host: row.get(2)?,
         known_size_bytes: row.get(3)?,
+        has_session: row.get(4)?,
     })
 }
 
@@ -399,7 +575,8 @@ fn touch(conn: &Connection, batch_id: &str) -> Result<()> {
 
 fn settings(conn: &Connection) -> Result<Settings> {
     Ok(conn.query_row(
-        "SELECT theme, layout, download_directory, concurrency, speed_limit FROM settings WHERE singleton = 1",
+        "SELECT theme, layout, download_directory, concurrency, speed_limit, connections,
+            remember_sessions, overview_layout FROM settings WHERE singleton = 1",
         [],
         |row| {
             Ok(Settings {
@@ -408,6 +585,9 @@ fn settings(conn: &Connection) -> Result<Settings> {
                 download_directory: row.get(2)?,
                 concurrency: row.get(3)?,
                 speed_limit: row.get::<_, Option<i64>>(4)?.map(|rate| rate as u64),
+                connections: row.get(5)?,
+                remember_sessions: row.get(6)?,
+                overview_layout: row.get(7)?,
             })
         },
     )?)
@@ -465,7 +645,7 @@ mod tests {
             .unwrap();
         lib.rename_item(&first.id, "Archive").unwrap();
         lib.move_item(&second.id, Direction::Up).unwrap();
-        lib.update_preferences(Some(Theme::Dark), Some(Layout::Grid))
+        lib.update_preferences(Some(Theme::Dark), Some(Layout::Grid), Some(Layout::Grid))
             .unwrap();
         drop(lib);
 
@@ -483,6 +663,9 @@ mod tests {
                 download_directory: None,
                 concurrency: 2,
                 speed_limit: None,
+                connections: 8,
+                remember_sessions: true,
+                overview_layout: Layout::Grid,
             }
         );
         assert_eq!(
@@ -554,6 +737,9 @@ mod tests {
                 download_directory: None,
                 concurrency: 2,
                 speed_limit: None,
+                connections: 8,
+                remember_sessions: true,
+                overview_layout: Layout::List,
             }
         );
         assert_eq!(library.create_batch().unwrap().name, "Batch 4");
@@ -572,5 +758,59 @@ mod tests {
                 .unwrap(),
             SCHEMA_VERSION + 1
         );
+    }
+
+    #[test]
+    fn thumbnails_store_validate_replace_and_follow_batch_deletion() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = Library::open(&temp.path().join("library.sqlite3")).unwrap();
+        let directory = temp.path().join("thumbnails");
+        let batch = library.create_batch().unwrap();
+
+        // A real image is stored and its key lands on the batch.
+        let source = temp.path().join("cover.png");
+        std::fs::write(&source, b"\x89PNG\r\n\x1a\nrest-of-image").unwrap();
+        let name = library.save_thumbnail(&batch.id, &source).unwrap();
+        assert!(directory.join(&name).is_file());
+        assert_eq!(
+            library
+                .detail(&batch.id)
+                .unwrap()
+                .batch
+                .thumbnail
+                .as_deref(),
+            Some(name.as_str())
+        );
+        let data = library.thumbnail_data(&batch.id).unwrap().unwrap();
+        assert!(data.starts_with("data:image/png;base64,"));
+
+        // Replacing removes the previous file.
+        let jpeg = temp.path().join("cover.jpg");
+        std::fs::write(&jpeg, b"\xff\xd8\xff\xe0jpeg-bytes").unwrap();
+        let replacement = library.save_thumbnail(&batch.id, &jpeg).unwrap();
+        assert_ne!(name, replacement);
+        assert!(!directory.join(&name).exists());
+        assert!(directory.join(&replacement).is_file());
+
+        // Non-images and oversized files are rejected without touching state.
+        let bogus = temp.path().join("nope.png");
+        std::fs::write(&bogus, b"not an image").unwrap();
+        assert!(library.save_thumbnail(&batch.id, &bogus).is_err());
+        let huge = temp.path().join("huge.png");
+        std::fs::write(&huge, vec![0x89u8; 9 * 1024 * 1024]).unwrap();
+        assert!(library.save_thumbnail(&batch.id, &huge).is_err());
+        assert_eq!(
+            library
+                .detail(&batch.id)
+                .unwrap()
+                .batch
+                .thumbnail
+                .as_deref(),
+            Some(replacement.as_str())
+        );
+
+        // Deleting the batch removes the stored thumbnail file.
+        library.delete_batch(&batch.id, true).unwrap();
+        assert!(!directory.join(&replacement).exists());
     }
 }

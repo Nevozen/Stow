@@ -7,6 +7,9 @@ mod desktop_commands;
 mod fault;
 mod library;
 mod link;
+mod resolvers;
+mod sessions;
+mod thumbnails;
 mod transfer_commands;
 mod transfers;
 
@@ -81,7 +84,9 @@ fn main() {
             transfer_commands::resume_job,
             transfer_commands::pause_all,
             transfer_commands::resume_all,
-            transfer_commands::clear_jobs,
+            transfer_commands::remove_jobs,
+            transfer_commands::set_job_priority,
+            transfer_commands::rename_job,
             transfer_commands::cancel_job,
             transfer_commands::stop_and_exit,
             desktop_commands::preview_paste,
@@ -89,6 +94,15 @@ fn main() {
             desktop_commands::choose_download_folder,
             desktop_commands::update_concurrency,
             desktop_commands::update_speed_limit,
+            desktop_commands::update_connections,
+            desktop_commands::update_remember_sessions,
+            desktop_commands::forget_sessions,
+            desktop_commands::move_job_file,
+            desktop_commands::choose_batch_thumbnail,
+            desktop_commands::remove_batch_thumbnail,
+            desktop_commands::batch_thumbnail,
+            #[cfg(debug_assertions)]
+            desktop_commands::test_set_batch_thumbnail,
             desktop_commands::open_download_folder,
             desktop_commands::open_downloaded_file,
             desktop_commands::reveal_downloaded_file,

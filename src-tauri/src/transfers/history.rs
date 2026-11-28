@@ -4,7 +4,10 @@ use std::{
     sync::Arc,
 };
 
-use rusqlite::{Connection, Row, params};
+use rusqlite::{
+    Connection, Row, params,
+    types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRef},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -13,12 +16,12 @@ use crate::{
 };
 
 use super::{
-    engine::{Partial, Progress, Session},
+    engine::{Partial, Progress, Rename, Session},
     files::Published,
 };
 
 const COLUMNS: &str = "id, item_id, label, host, state, directory, filename, downloaded_bytes,
-    total_bytes, error_message, created_at, finished_at, source";
+    total_bytes, error_message, created_at, finished_at, source, priority, requested_name";
 const ACTIVE: &str = "'queued', 'downloading', 'paused'";
 
 preference!(JobState {
@@ -33,6 +36,44 @@ preference!(JobState {
 });
 
 preference!(Source { Http => "http", Browser => "browser" });
+
+/// Queue priority stored as -1/0/1, serialized as 'low' | 'normal' | 'high'.
+/// Higher priority work starts first; there is no preemption of running jobs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Low,
+    #[default]
+    Normal,
+    High,
+}
+
+impl Priority {
+    pub(crate) fn value(self) -> i64 {
+        match self {
+            Self::Low => -1,
+            Self::Normal => 0,
+            Self::High => 1,
+        }
+    }
+}
+
+impl rusqlite::types::ToSql for Priority {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::from(self.value()))
+    }
+}
+
+impl FromSql for Priority {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_i64_or_null()? {
+            Some(-1) => Ok(Self::Low),
+            Some(0) | None => Ok(Self::Normal),
+            Some(1) => Ok(Self::High),
+            Some(_) => Err(FromSqlError::InvalidType),
+        }
+    }
+}
 
 impl JobState {
     pub fn is_active(self) -> bool {
@@ -70,6 +111,9 @@ pub struct Job {
     pub host: String,
     pub state: JobState,
     pub source: Source,
+    pub priority: Priority,
+    #[serde(skip)]
+    pub requested_name: Option<String>,
     #[serde(skip)]
     pub directory: PathBuf,
     pub filename: Option<String>,
@@ -101,11 +145,19 @@ impl Job {
 
 pub struct Work {
     pub id: String,
+    pub item_id: String,
     pub url: String,
     pub directory: PathBuf,
     pub partial: Option<Partial>,
-    /// Browser-takeover request headers; kept in memory only, never persisted.
+    /// Browser-takeover or remembered request headers; kept in memory only,
+    /// never persisted.
     pub session: Option<Arc<Session>>,
+    pub priority: Priority,
+    pub connections: u8,
+    /// The saved session's final URL to try before the original link.
+    pub session_url: Option<String>,
+    /// Share for the user-requested file name applied at publish.
+    pub rename: Rename,
 }
 
 #[derive(Serialize)]
@@ -164,7 +216,26 @@ impl Library {
         )?)
     }
 
-    pub fn clear_jobs(&self, ids: &[String]) -> Result<u32> {
+    /// All non-active jobs among `ids`, so callers can inspect files before
+    /// deleting. Removing a completed row makes the item downloadable again —
+    /// the intended "remove from list" behavior.
+    pub fn removable_jobs(&self, ids: &[String]) -> Result<Vec<Job>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = vec!["?"; ids.len()].join(",");
+        let conn = self.lock()?;
+        let mut query = conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM download_jobs WHERE id IN ({placeholders})
+             AND state NOT IN ({ACTIVE})"
+        ))?;
+        Ok(query
+            .query_map(rusqlite::params_from_iter(ids.iter()), from_row)?
+            .collect::<rusqlite::Result<Vec<Job>>>()?)
+    }
+
+    /// Delete non-active job rows, returning how many were removed.
+    pub fn delete_jobs(&self, ids: &[String]) -> Result<u32> {
         if ids.is_empty() {
             return Ok(0);
         }
@@ -173,11 +244,67 @@ impl Library {
             Ok(tx.execute(
                 &format!(
                     "DELETE FROM download_jobs WHERE id IN ({placeholders})
-                     AND state IN ('failed', 'canceled', 'interrupted', 'requires_browser')"
+                     AND state NOT IN ({ACTIVE})"
                 ),
                 rusqlite::params_from_iter(ids),
             )? as u32)
         })
+    }
+
+    /// Persist a queue priority change for a still-active http job. The
+    /// caller also updates any in-memory Work copy.
+    pub fn set_job_priority(&self, id: &str, priority: Priority) -> Result<()> {
+        self.write(|tx| {
+            let changed = tx.execute(
+                &format!(
+                    "UPDATE download_jobs SET priority = ?2
+                     WHERE id = ?1 AND source = 'http' AND state IN ({ACTIVE})"
+                ),
+                params![id, priority],
+            )?;
+            if changed == 1 {
+                Ok(())
+            } else {
+                Err(Fault::JOB_STATE)
+            }
+        })
+    }
+
+    /// Record a user-requested name on an active job (applied at publish).
+    pub fn set_requested_name(&self, id: &str, name: &str) -> Result<()> {
+        self.write(|tx| {
+            let changed = tx.execute(
+                &format!(
+                    "UPDATE download_jobs SET requested_name = ?2
+                     WHERE id = ?1 AND state IN ({ACTIVE})"
+                ),
+                params![id, name],
+            )?;
+            if changed == 1 {
+                Ok(())
+            } else {
+                Err(Fault::JOB_STATE)
+            }
+        })
+    }
+
+    /// Update the on-disk location after a completed job's file was renamed
+    /// or moved.
+    pub fn update_job_location(&self, id: &str, path: &Path) -> Result<Job> {
+        let directory = path.parent().and_then(Path::to_str);
+        let filename = path.file_name().and_then(|name| name.to_str());
+        let (directory, filename) = directory.zip(filename).ok_or(Fault::STORAGE)?;
+        self.write(|tx| {
+            let changed = tx.execute(
+                "UPDATE download_jobs SET directory = ?2, filename = ?3 WHERE id = ?1",
+                params![id, directory, filename],
+            )?;
+            if changed != 1 {
+                return Err(Fault::JOB_STATE);
+            }
+            Ok(())
+        })?;
+        self.job(id)
     }
 
     pub fn preview(&self, batch: &str, selected: Option<Vec<String>>) -> Result<Preview> {
@@ -219,6 +346,8 @@ impl Library {
         ids: &[String],
         intent: Intent,
         root: &Path,
+        priority: Priority,
+        connections: u8,
     ) -> Result<Vec<Work>> {
         let directory = root.to_str().ok_or(Fault::STORAGE)?;
         self.write(|tx| {
@@ -235,16 +364,21 @@ impl Library {
                 let (url, label, host): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
                 let id = new_id();
                 tx.execute(
-                    "INSERT INTO download_jobs(id, item_id, label, host, state, directory)
-                    VALUES (?1, ?2, ?3, ?4, 'queued', ?5)",
-                    params![id, item_id, label, host, directory],
+                    "INSERT INTO download_jobs(id, item_id, label, host, state, directory, priority)
+                    VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6)",
+                    params![id, item_id, label, host, directory, priority],
                 )?;
                 work.push(Work {
                     id,
+                    item_id: item_id.clone(),
                     url,
                     directory: root.to_owned(),
                     partial: None,
                     session: None,
+                    priority,
+                    connections,
+                    session_url: None,
+                    rename: Rename::default(),
                 });
             }
             Ok(work)
@@ -289,13 +423,14 @@ impl Library {
         item_id: &str,
         host: &str,
         progress: Progress,
+        priority: Priority,
     ) -> Result<()> {
         self.write(|tx| {
             Self::assert_no_active_job(tx, item_id, false)?;
             let added = tx.execute(
-                "INSERT INTO download_jobs (id, item_id, label, host, state, directory, source, downloaded_bytes, total_bytes)
-                 SELECT ?1, id, display_label, ?3, 'downloading', '', 'browser', ?4, ?5 FROM items WHERE id = ?2",
-                params![id, item_id, host, progress.downloaded as i64, progress.total.map(|value| value as i64)],
+                "INSERT INTO download_jobs (id, item_id, label, host, state, directory, source, downloaded_bytes, total_bytes, priority)
+                 SELECT ?1, id, display_label, ?3, 'downloading', '', 'browser', ?4, ?5, ?6 FROM items WHERE id = ?2",
+                params![id, item_id, host, progress.downloaded as i64, progress.total.map(|value| value as i64), priority],
             )?;
             if added == 1 { Ok(()) } else { Err(Fault::NOT_FOUND) }
         })
@@ -303,6 +438,7 @@ impl Library {
 
     /// Insert a browser-takeover job straight into `downloading` as an
     /// ordinary http-source job, bypassing the queue.
+    #[allow(clippy::too_many_arguments)]
     pub fn begin_takeover_job(
         &self,
         id: &str,
@@ -310,14 +446,16 @@ impl Library {
         host: &str,
         directory: &Path,
         progress: Progress,
+        priority: Priority,
+        requested_name: Option<&str>,
     ) -> Result<()> {
         let directory = directory.to_str().ok_or(Fault::STORAGE)?;
         self.write(|tx| {
             Self::assert_no_active_job(tx, item_id, false)?;
             let added = tx.execute(
-                "INSERT INTO download_jobs (id, item_id, label, host, state, directory, source, downloaded_bytes, total_bytes)
-                 SELECT ?1, id, display_label, ?3, 'downloading', ?4, 'http', ?5, ?6 FROM items WHERE id = ?2",
-                params![id, item_id, host, directory, progress.downloaded as i64, progress.total.map(|value| value as i64)],
+                "INSERT INTO download_jobs (id, item_id, label, host, state, directory, source, downloaded_bytes, total_bytes, priority, requested_name)
+                 SELECT ?1, id, display_label, ?3, 'downloading', ?4, 'http', ?5, ?6, ?7, ?8 FROM items WHERE id = ?2",
+                params![id, item_id, host, directory, progress.downloaded as i64, progress.total.map(|value| value as i64), priority, requested_name],
             )?;
             if added == 1 { Ok(()) } else { Err(Fault::NOT_FOUND) }
         })
@@ -380,6 +518,8 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         created_at: row.get(10)?,
         finished_at: row.get(11)?,
         source: row.get(12)?,
+        priority: row.get(13)?,
+        requested_name: row.get(14)?,
         can_pause: false,
         can_resume: false,
         resumable: false,

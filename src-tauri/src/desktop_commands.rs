@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
@@ -95,6 +98,107 @@ pub fn update_speed_limit(
     value: Option<u64>,
 ) -> Result<Settings> {
     transfers.get()?.update_speed_limit(value)
+}
+
+#[tauri::command]
+pub fn update_connections(transfers: State<'_, TransferState>, value: u8) -> Result<Settings> {
+    transfers.get()?.update_connections(value)
+}
+
+#[tauri::command]
+pub fn update_remember_sessions(state: State<'_, LibraryState>, value: bool) -> Result<Settings> {
+    state.get()?.update_remember_sessions(value)
+}
+
+#[tauri::command]
+pub fn forget_sessions(state: State<'_, LibraryState>, item_id: Option<String>) -> Result<()> {
+    state.get()?.forget_sessions(item_id.as_deref())
+}
+
+/// Move a completed job's file to a user-picked folder; false when the
+/// picker is cancelled.
+#[tauri::command]
+pub async fn move_job_file(
+    window: WebviewWindow,
+    transfers: State<'_, TransferState>,
+    id: String,
+) -> Result<bool> {
+    let transfers = Arc::clone(transfers.get()?);
+    let current = transfers.job(&id)?.directory;
+    let mut picker = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Move file to folder");
+    if current.is_dir() {
+        picker = picker.set_directory(&current);
+    }
+    let (send, receive) = tokio::sync::oneshot::channel();
+    picker.pick_folder(move |folder| {
+        let _ = send.send(folder);
+    });
+    let selected = receive.await.map_err(|_| Fault::STORAGE)?;
+    let Some(folder) = selected else {
+        return Ok(false);
+    };
+    let path = folder.into_path().map_err(|_| Fault::STORAGE)?;
+    transfers.move_job_file(&id, &path)?;
+    Ok(true)
+}
+
+/// Pick an image for a batch's thumbnail; false when cancelled.
+#[tauri::command]
+pub async fn choose_batch_thumbnail(
+    window: WebviewWindow,
+    state: State<'_, LibraryState>,
+    batch_id: String,
+) -> Result<bool> {
+    let library = state.get()?;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Choose batch thumbnail")
+        .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
+        .pick_file(move |file| {
+            let _ = send.send(file);
+        });
+    let selected = receive.await.map_err(|_| Fault::STORAGE)?;
+    let Some(file) = selected else {
+        return Ok(false);
+    };
+    let path = file.into_path().map_err(|_| Fault::STORAGE)?;
+    library.save_thumbnail(&batch_id, &path)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn remove_batch_thumbnail(state: State<'_, LibraryState>, batch_id: String) -> Result<()> {
+    state.get()?.remove_thumbnail(&batch_id)
+}
+
+#[tauri::command]
+pub fn batch_thumbnail(state: State<'_, LibraryState>, batch_id: String) -> Result<Option<String>> {
+    state.get()?.thumbnail_data(&batch_id)
+}
+
+/// Test-only shortcut: set a batch thumbnail from a known path so desktop
+/// tests can screenshot grid covers without a native file dialog. Exists only
+/// in debug builds and only when the test data directory is in use.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn test_set_batch_thumbnail(
+    state: State<'_, LibraryState>,
+    batch_id: String,
+    path: String,
+) -> Result<()> {
+    if std::env::var_os("STOW_TEST_DATA_DIR").is_none() {
+        return Err(Fault::LIBRARY);
+    }
+    let library = state.get()?;
+    library.save_thumbnail(&batch_id, Path::new(&path))?;
+    Ok(())
 }
 
 #[tauri::command]
