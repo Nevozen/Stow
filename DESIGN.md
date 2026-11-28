@@ -2,7 +2,7 @@
 
 ## 1. Direction
 
-Minimal native desktop utility inspired by Motrix's restrained visual language, with the functionality of a batch library. Also review AB Download Manager and Free Download Manager for familiar interaction patterns if accessible. These are references only: do not clone branding, icons, layouts pixel-for-pixel, or import their code/assets without license review.
+Minimal native desktop utility inspired by Motrix's restrained visual language, with the functionality of a batch library. The user asked for a clean iOS-inspired look: an inset grouped-list style built on the Apple system palette (grouped backgrounds, hairline separators, segmented controls, switch toggles, rounded selected sidebar items) while staying a compact desktop utility. Also review AB Download Manager and Free Download Manager for familiar interaction patterns if accessible. These are references only: do not clone branding, icons, layouts pixel-for-pixel, or import their code/assets without license review.
 
 References:
 - https://github.com/agalwood/Motrix
@@ -15,7 +15,7 @@ Visual keywords: calm, compact, neutral, functional, understated, polished. Avoi
 
 Use native window chrome initially; custom titlebars are optional only if all native window controls, drag regions and accessibility work. Target 1120 × 720 as a design reference, comfortable down to roughly 800 × 520 with scrolling. Do not hard-code a fixed viewport.
 
-- Sidebar: about 176–208 px at normal widths, visually quiet, compact icon + text navigation. Top brand wordmark (plain `Stow` initially). Batches, Downloads, Completed; Settings bottom. Active item indicated by subtle fill and text weight. Optional collapsed sidebar later.
+- Sidebar: about 176–208 px at normal widths, visually quiet, compact icon + text navigation. Top brand wordmark (plain `Stow` initially). Batches, Downloads, Completed; Settings bottom. Active item indicated by a rounded tint fill and blue icon, iPadOS style. Downloads shows a count badge for in-progress transfers; while any transfer runs, the sidebar footer shows aggregate download speed. Optional collapsed sidebar later.
 - Main pane: flat background, modest header, contextual controls, content area with its own scrolling as needed. Consistent 24 px outer padding, 12–16 px content spacing. Rows compact but usable.
 - No separate dashboard. Main entry is batch overview.
 
@@ -66,7 +66,7 @@ Compact modal or inline popover consistent across views. URL field autofocus, op
 
 ### Downloads and Completed
 
-Downloads view groups active/queued/paused and failed/interrupted items, with true progress bars, bytes, optional engine-reported speed/ETA, compact action buttons and accessible text. Never show decorative/fake progress. Completed view shows real filename, completed time, actual size, open file/reveal folder and history controls. Keep batch label distinct from filename. Empty states use small icon, short explanation, one meaningful action when useful.
+Downloads view is an iOS inset grouped list on the grouped-background canvas: rows carry a rounded file-type icon tile (tinted by extension category), filename, label/host/secondary metadata, a thin rounded progress bar, and a tabular-nums status line with bytes, live speed, and ETA. Toolbar: All/Active/Paused/Stopped segmented filter with counts, search, a speed-limit pill opening preset and custom KiB/s choices, Pause all/Resume all, open-folder and clear-stopped actions. Pausing a transfer the server cannot resume asks for confirmation first; the same warning applies to Pause all when affected. Never show decorative/fake progress; show indeterminate motion for unknown totals. Completed view shares the same row style with search, a Newest/Name/Size segmented sort, open/reveal actions, and history controls. Keep batch label distinct from filename. Empty states use small icon, short explanation, one meaningful action when useful.
 
 ## 3. Design tokens (starting proposal)
 
@@ -74,20 +74,21 @@ Use CSS variables, semantic roles and system fonts. No external font/CDN require
 
 | Token | Light | Dark |
 |---|---|---|
-| canvas | #FAFAFA | #17181A |
-| surface | #FFFFFF | #1E2023 |
-| sidebar | #F4F5F6 | #1B1D20 |
-| border | #E1E3E6 | #35383D |
-| foreground | #1D2127 | #F0F1F3 |
-| secondary text | #606770 | #A8AEB7 |
-| primary | #345FC4 | #91ACFF |
-| primary text on fill | #FFFFFF | #121A30 |
-| success text | #237044 | #75C998 |
-| warning text | #925B14 | #E8B86E |
-| danger text | #B42336 | #FF9BA5 |
+| canvas (systemGroupedBackground) | #F2F2F7 | #000000 |
+| surface (secondarySystemGroupedBackground) | #FFFFFF | #1C1C1E |
+| elevated / tertiary | #FFFFFF | #2C2C2E |
+| sidebar | #F2F2F7 | #1C1C1E |
+| separator hairline | rgba(60,60,67,.18) | rgba(84,84,88,.6) |
+| label | #000000 | #FFFFFF |
+| secondary label | rgba(60,60,67,.6) | rgba(235,235,245,.6) |
+| fill | rgba(120,120,128,.12) | rgba(120,120,128,.24) |
+| primary (systemBlue) | #007AFF | #0A84FF |
+| success | #34C759 | #30D158 |
+| warning | #FF9500 | #FF9F0A |
+| danger | #FF3B30 | #FF453A |
 
-- Typography: system UI, 13–14 px standard, 12 px secondary (not too faint), 20–24 px page title, 15–16 px section. Use weight 500–600 for titles, normal body. Tabular numbers for sizes/progress.
-- Spacing base 4 px; radius 6–8 px, 10 px maximum for standard dialogs/cards; avoid pill everything. Simple 16–20 px outline icons (Lucide or equivalent with license). Use shadow sparingly, only for overlay layers. Use real buttons with 32–36 px targets or larger where appropriate.
+- Typography: system UI (`-apple-system`, "Segoe UI Variable Text", "Segoe UI", system-ui stack), 13–14 px standard, 12 px secondary (not too faint), 26–28 px large page titles, uppercase 12 px grouped-section headers. Use weight 500–600 for titles, normal body. Tabular numbers for sizes/progress.
+- Spacing base 4 px; radius 8 px controls, 12 px grouped containers, pills for search/speed-limit. Simple 16–20 px outline icons (Lucide or equivalent with license). Use shadow sparingly, only for overlay layers (popovers, dialogs). No gradients, glassmorphism, or heavy borders. Use real buttons with 32–36 px targets or larger where appropriate.
 - Light, dark, system theme; persist preference. Maintain contrast for text/focus; do not encode state by color alone.
 - Animation: subtle 100–160 ms transitions only where they aid feedback; respect reduced motion.
 

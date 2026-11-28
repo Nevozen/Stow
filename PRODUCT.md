@@ -23,7 +23,7 @@ Example: a user has five authorized course archives or season files on different
 - Batches (default): collection overview and batch detail, with search and creation.
 - Downloads: actual queued, active, paused, failed and interrupted transfers.
 - Completed: completed transfer history; open file or reveal folder when available.
-- Settings: download directory, transfer concurrency, optional speed limit (only if engine supports it), appearance, and default view.
+- Settings: download directory, transfer concurrency, a global download speed limit, appearance, and default view.
 
 No separate analytics dashboard or redundant navigation.
 
@@ -59,8 +59,9 @@ No separate analytics dashboard or redundant navigation.
 
 - A saved item is not a download job. Keep link records and transfer attempts distinct.
 - Job states: queued, downloading, paused, completed, failed, canceled, interrupted, requires_browser. Use explicit engine events and valid state transitions; store real byte counts and errors. Show unknown totals as unknown and progress as indeterminate; never invent estimates.
-- Downloading supports actual progress, pause/resume when the engine/protocol supports it, cancel, retry, and completion. Do not promise resumability for every server. Retrying creates a new attempt or an explicitly documented resumable continuation; retain prior history. Enforce no more than one nonterminal job per item.
+- Downloading supports actual progress, pause/resume, cancel, retry, and completion. Pause applies to any queued or running direct (HTTP) job. When the server provides a known length, byte ranges, and a validator (strong ETag or Last-Modified), pause keeps the partial file and resume continues with a checked range request; otherwise pause discards the partial and resume restarts from the beginning — the user confirms before losing progress. Pause all/Resume all act on every direct transfer at once. Do not promise resumability for every server. Retrying creates a new attempt or an explicitly documented resumable continuation; retain prior history. Enforce no more than one nonterminal job per item.
 - Default concurrency: 2 transfers, adjustable to a conservative supported range (1–5). Queue starts only after explicit user download action. On restart, never silently resume/start transfers; mark previous nonterminal jobs interrupted and offer explicit resume/retry. On close with active jobs, warn and offer stay or stop/exit; no hidden background transfer in MVP.
+- An optional global speed limit (16 KiB/s–1 GiB/s, unlimited by default) is shared across all running direct transfers and takes effect immediately when changed. Browser handoffs are not limited.
 - Direct file transfers must write to a user-controlled directory using safe filenames, no path traversal and no silent overwrite. Never execute a file automatically. Only mark complete when engine reports success and expected output exists. If the local file is later missing, display that fact, without rewriting history.
 - For unsupported host pages, show `Requires browser` with an explicit way to continue or copy the link. An ordinary browser download is not tracked or marked complete. The post-MVP Windows companion can offer one matching, user-initiated Chrome, Edge, or Brave download after the user explicitly continues a saved link; track it in the same batch only after confirmation in Stow. The browser owns its network session and download location. Never treat an HTML login/error/landing page as a successful file download. No CAPTCHA bypass, scraping private links, credential harvesting, or unauthorized provider access.
 - User-facing errors should distinguish invalid URL, unsupported host, missing permission, network failure, storage failure, engine unavailable, and unknown failure where detectable. Do not log full tokenized URLs.

@@ -11,8 +11,11 @@ in batches and choosing what to download later. It opens directly to Batches.
   duplicates require confirmation; bulk paste skips duplicates and invalid URLs.
 - Label, search, and reorder links. Switch between list and card views without
   losing selection. Copy the original link or open it in your default browser.
-- See live transfers in Downloads and successful attempts in Completed. Open
-  or reveal a completed file explicitly. A missing file does not erase history.
+- See live transfers in Downloads and successful attempts in Completed. Pause
+  and resume transfers, pause or resume them all, filter by state, set a live
+  global speed limit, watch per-transfer speed and ETA, clear stopped attempts,
+  and open the download folder. Open or reveal a completed file explicitly. A
+  missing file does not erase history.
 - Optionally hand off a Chrome, Edge, or Brave download to Stow after confirming
   it on the website. Stow shows its own confirmation, progress, and batch history.
 - Persist batches, links, order, transfer history, and settings in local SQLite.
@@ -23,18 +26,25 @@ Finished links stay in their batches. Stow keeps attempts separate from saved
 links and does not start any transfers on reopen.
 
 Direct HTTP/HTTPS transfers use the Windows Downloads folder by default.
-Settings can choose another existing folder and a concurrency limit of 1–5
-(default: 2). Changes to the folder apply to newly queued attempts. File names
+Settings can choose another existing folder, a concurrency limit of 1–5
+(default: 2), and a download speed limit (16 KiB/s to 1 GiB/s or unlimited) that
+applies to running transfers immediately and is shared across all of them.
+Changes to the folder apply to newly queued attempts. File names
 are sanitized and collisions get a new name. Known share pages and detected HTML
 responses are not saved as files. Use the optional browser handoff or open the
 original link in the browser without tracking it. The direct engine makes
 connections without system proxy settings and does not decode compressed HTTP
 responses.
 
-Pause is available in the same session when the server supplies a known length,
-byte ranges, and a strong ETag. If the server cannot confirm the same file on
-resume, retry starts over. When a server doesn't report a total, Stow shows
-bytes received without a percentage. On close with work in progress, choose to
+Any direct transfer can pause in the same session, including queued ones. When
+the server supplies a known length, byte ranges, and a validator (a strong ETag
+or a Last-Modified date), pause keeps the partial file and resume continues
+with a range request checked against it. Otherwise pause is still available:
+the partial is discarded and resume restarts from the beginning, with a warning
+before you confirm. If the server cannot confirm the same file on resume, retry
+starts over. When a server doesn't report a total, Stow shows bytes received
+without a percentage. Pause is in-session only: after Stow exits, retry the
+interrupted attempt instead. On close with work in progress, choose to
 stay or stop and exit. Stow cleans up its partial files on cancellation or normal
 exit. A hard process termination can leave `.stow-*.part` files in the
 destination. The next launch records interrupted attempts without touching those
