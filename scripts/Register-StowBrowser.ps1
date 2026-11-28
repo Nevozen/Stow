@@ -1,7 +1,7 @@
 param (
     [Parameter(Mandatory = $true)]
     [string] $StowExe,
-    [ValidateSet('Chrome', 'Edge', 'Both')]
+    [ValidateSet('Chrome', 'Edge', 'Brave', 'Both')]
     [string] $Browser = 'Both'
 )
 
@@ -38,6 +38,8 @@ $data = @{
 $roots = @()
 if ($Browser -in @('Chrome', 'Both')) { $roots += 'HKCU:\Software\Google\Chrome\NativeMessagingHosts' }
 if ($Browser -in @('Edge', 'Both')) { $roots += 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts' }
+# Brave on Windows looks up native hosts under Chromium's registry key.
+if ($Browser -eq 'Brave') { $roots += 'HKCU:\Software\Chromium\NativeMessagingHosts' }
 foreach ($root in $roots) {
     $key = Join-Path $root $name
     New-Item -Path $key -Force | Out-Null

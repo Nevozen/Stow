@@ -236,7 +236,7 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
           setNotice(`${counted(added, 'link')} saved${skipped ? `; ${skipped} skipped` : ''}.`)
         }} />}
       {!modal && fallbackItem && <BrowserFallback itemId={fallbackItem.id} label={fallbackItem.displayLabel}
-        onOpen={() => setNotice('Waiting for a matching Chrome or Edge download.')}
+        onOpen={() => setNotice('Waiting for a matching browser download.')}
         onClose={() => { setWatchJob(null); setBrowserItem(undefined) }} />}
       {modal === 'delete' && <Confirm title="Delete batch?" action="Delete batch" danger onClose={() => setModal(undefined)}
         onConfirm={async () => { await library.deleteBatch(batch.id, true); onBack() }}>

@@ -48,7 +48,7 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
       </section>
       <section className="settings-section" aria-labelledby="browser-heading">
         <h2 id="browser-heading">Browser handoff</h2>
-        <p className="muted">To track a download from a site that needs a browser, install the optional Stow companion for Chrome or Edge. See the setup steps in the README.</p>
+        <p className="muted">To track a download from a site that needs a browser, install the optional Stow companion for Chrome, Edge, or Brave. See the setup steps in the README.</p>
       </section>
       <section className="settings-section" aria-labelledby="appearance-heading">
         <h2 id="appearance-heading">Appearance</h2>

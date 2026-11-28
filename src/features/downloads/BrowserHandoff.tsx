@@ -12,7 +12,7 @@ export function BrowserFallback({ itemId, label, onClose, onOpen }: {
   return <Confirm title="Continue download in browser?" action="Continue in browser" onClose={onClose}
     onConfirm={async () => { await transfers.continueInBrowser(itemId); onOpen() }}>
     <p>Open <strong>{label}</strong> in your browser. If the site asks you to sign in or confirm the download, do it there.</p>
-    <p className="small muted">With the Stow companion enabled in Chrome or Edge, Stow will ask to take the download and keep it in this batch.</p>
+    <p className="small muted">With the Stow companion enabled in Chrome, Edge, or Brave, Stow will ask to track the download in this batch.</p>
   </Confirm>
 }
 

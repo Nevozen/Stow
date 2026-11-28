@@ -1,7 +1,7 @@
 import { connectionStatus } from './handoff.js'
 
 const messages = {
-  ready: ['Connected', 'In Stow, choose Download via browser on a saved link, then Continue in browser.'],
+  ready: ['Connected', 'Not waiting yet. In Stow, choose Download via browser on a saved link, then Continue in browser.'],
   watching: ['Waiting for a download', 'Start the file download on the site. Stow will ask before tracking it.'],
   busy: ['Handoff in progress', 'Check Stow for the confirmation or transfer progress.'],
   unavailable: ['Stow unavailable', 'Open Stow and try again. If it is already open, update Stow and register the companion for this browser again.'],
