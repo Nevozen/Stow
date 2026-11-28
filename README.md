@@ -7,27 +7,34 @@ in batches and choosing what to download later. It opens directly to Batches.
 
 - Create automatically numbered batches, then rename, search, or delete them.
 - Save HTTP/HTTPS links offline, including Google Drive and MediaFire share
-  pages. Add labels, search by label or host, reorder links, and switch between
-  list and card views. Exact duplicates require explicit confirmation.
-- Copy the original link or explicitly open it in your default browser.
-- Persist batches, links, order, theme, and layout in local SQLite.
+  pages. Add one link or review a newline-separated paste before saving. Single
+  duplicates require confirmation; bulk paste skips duplicates and invalid URLs.
+- Label, search, and reorder links. Switch between list and card views without
+  losing selection. Copy the original link or open it in your default browser.
+- See live transfers in Downloads and successful attempts in Completed. Open
+  or reveal a completed file explicitly. A missing file does not erase history.
+- Persist batches, links, order, transfer history, and settings in local SQLite.
 
 Saving links does not contact the host or start any transfer. Use Download on
 one link, Download now from the add dialog, or confirm Download selected/all.
 Finished links stay in their batches. Stow keeps attempts separate from saved
 links and does not start any transfers on reopen.
 
-Direct HTTP/HTTPS transfers currently use the Windows Downloads folder. File
-names are sanitized and collisions get a new name. Share pages and HTML
-responses are not downloaded as files; explicitly open them in a browser or
-copy their original link. Browser downloads are not tracked in Stow.
+Direct HTTP/HTTPS transfers use the Windows Downloads folder by default.
+Settings can choose another existing folder and a concurrency limit of 1–5
+(default: 2). Changes to the folder apply to newly queued attempts. File names
+are sanitized and collisions get a new name. Known share pages and detected HTML
+responses are not saved as files; explicitly open them in a browser or copy
+their original link. Stow doesn't use browser cookies, resolve provider links
+or track downloads you start there.
 
 Pause is available in the same session when the server supplies a known length,
 byte ranges, and a strong ETag. If it cannot confirm the same file on resume,
-retry starts over. Stow cleans up its partial files on cancellation or normal
-exit. A hard process termination can leave `.stow-*.part` files in the
-destination. The next launch records interrupted attempts without touching
-those files or recontacting the host.
+retry starts over. On close with work in progress, choose to stay or stop and
+exit. Stow cleans up its partial files on cancellation or normal exit. A hard
+process termination can leave `.stow-*.part` files in the destination. The next
+launch records interrupted attempts without touching those files or recontacting
+the host; retry is explicit.
 
 ## Develop on Windows
 

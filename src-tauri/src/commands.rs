@@ -11,7 +11,7 @@ use crate::{
 pub struct LibraryState(pub Result<Arc<Library>>);
 
 impl LibraryState {
-    fn get(&self) -> Result<&Library> {
+    pub fn get(&self) -> Result<&Library> {
         self.0.as_deref().map_err(|error| *error)
     }
 }

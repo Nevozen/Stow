@@ -14,7 +14,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::{
     fault::{Fault, Result},
-    library::Library,
+    library::{Library, Settings},
 };
 
 use engine::{HttpEngine, Outcome, Progress, Signal};
@@ -232,6 +232,25 @@ impl Transfers {
             }
             done.await;
         }
+    }
+
+    pub fn update_concurrency(self: &Arc<Self>, limit: u8) -> Result<Settings> {
+        if !(1..=5).contains(&limit) {
+            return Err(Fault::new(
+                "invalid_concurrency",
+                "Choose between 1 and 5 simultaneous downloads.",
+            ));
+        }
+        let mut queue = self.lock()?;
+        self.library.write(|tx| {
+            tx.execute(
+                "UPDATE settings SET concurrency = ?1 WHERE singleton = 1",
+                [limit],
+            )?;
+            Ok(())
+        })?;
+        self.pump(&mut queue, limit)?;
+        self.library.settings()
     }
 
     fn pump(self: &Arc<Self>, queue: &mut Queue, limit: u8) -> Result<()> {

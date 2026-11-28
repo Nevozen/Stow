@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { createServer as httpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -14,7 +14,9 @@ import { URL } from 'node:url'
 async function waitFor(probe, description, timeout = 15_000) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
-    const result = await probe()
+    const result = await Promise.resolve().then(probe).catch((error) => {
+      throw new Error(`Waiting for ${description}: ${error.message}`, { cause: error })
+    })
     if (result) return result
     await delay(100)
   }
@@ -31,11 +33,12 @@ async function availablePort() {
 
 async function startDesktop(directory) {
   const port = await availablePort()
+  const profile = await mkdtemp(join(directory, 'webview-'))
   const app = spawn(process.env.STOW_TEST_EXE ?? 'src-tauri/target/debug/stow.exe', [], {
     env: {
       ...process.env,
       STOW_TEST_DATA_DIR: join(directory, 'library'),
-      WEBVIEW2_USER_DATA_FOLDER: join(directory, 'webview'),
+      WEBVIEW2_USER_DATA_FOLDER: profile,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port}`,
     },
     stdio: 'inherit',
@@ -80,7 +83,7 @@ async function startDesktop(directory) {
       const timer = globalThis.setTimeout(() => {
         socket.removeEventListener('message', onMessage)
         reject(new Error(`${method} timed out`))
-      }, 5000)
+      }, 15_000)
       function onMessage(event) {
         const response = JSON.parse(event.data)
         if (response.id !== requestId) return
@@ -92,16 +95,24 @@ async function startDesktop(directory) {
       socket.addEventListener('message', onMessage)
       socket.send(JSON.stringify({ id: requestId, method, params }))
     })
+    const evaluate = async (expression) => {
+      const { result, exceptionDetails } = await send('Runtime.evaluate', {
+        expression, returnByValue: true, awaitPromise: true,
+      })
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+      return result.value
+    }
+    await waitFor(() => evaluate('typeof window.__TAURI_INTERNALS__?.invoke === "function"'), 'the Tauri IPC bridge')
     return {
       stop,
       send,
-      evaluate: async (expression) => {
-        const { result, exceptionDetails } = await send('Runtime.evaluate', {
-          expression, returnByValue: true, awaitPromise: true,
-        })
-        if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
-        return result.value
+      requestClose: () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`], { timeout: 5000 }),
+      waitForExit: async () => {
+        await waitFor(() => app.exitCode !== null || app.signalCode !== null, 'Stow to exit')
+        assert.equal(app.exitCode, 0)
       },
+      evaluate,
     }
   } catch (error) {
     await stop()
@@ -109,14 +120,15 @@ async function startDesktop(directory) {
   }
 }
 
-async function click(app, label) {
+async function click(app, label, defer = false) {
   await waitFor(() => app.evaluate(`(() => {
     const control = [...document.querySelectorAll('button, input[type="checkbox"]')].find(
       (node) => node.checkVisibility() && !node.disabled && (node.getAttribute('aria-label') ?? node.textContent.trim()) === ${JSON.stringify(label)}
     )
     if (!control) return false
     control.focus()
-    control.click()
+    if (${defer}) setTimeout(() => control.click(), 100)
+    else control.click()
     return true
   })()`), label)
 }
@@ -156,6 +168,16 @@ async function screenshot(app, name) {
   await mkdir('test-results', { recursive: true })
   const { data } = await app.send('Page.captureScreenshot', { format: 'png' })
   await writeFile(join('test-results', `${name}.png`), globalThis.Buffer.from(data, 'base64'))
+}
+
+async function selectOption(app, selector, value) {
+  await waitFor(() => app.evaluate(`(() => {
+    const select = document.querySelector(${JSON.stringify(selector)})
+    if (!select || select.disabled) return false
+    select.value = ${JSON.stringify(value)}
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    return true
+  })()`), selector)
 }
 
 test('Windows library saves and reopens links, order, selection layout and appearance', async () => {
@@ -210,28 +232,42 @@ test('Windows library saves and reopens links, order, selection layout and appea
     await click(app, 'Actions for Lecture two')
     await click(app, 'Move up')
     await waitFor(() => app.evaluate('document.querySelector(".link-row .item-label").textContent.includes("Lecture two")'), 'persisted order')
+    await click(app, 'Settings')
+    await selectOption(app, '#theme', 'light')
+    await waitFor(() => app.evaluate('document.documentElement.dataset.theme === "light"'), 'light theme')
+    await selectOption(app, '#concurrency', '3')
+    await click(app, 'Batches')
+    await click(app, 'Course archives')
     await screenshot(app, 'library-light')
 
+    await click(app, 'Add link')
+    await click(app, 'Paste multiple links')
+    await fill(app, 'dialog textarea', `${entries[0][0]}\nfile:///invalid\n${fixture}/bonus.zip\n${fixture}/excluded.zip`)
+    await click(app, 'Review links')
+    await textAppears(app, '.bulk-lines', 'Duplicate')
+    await textAppears(app, '.bulk-lines', 'Invalid URL')
+    await app.evaluate('document.querySelectorAll(".bulk-lines input")[3].click()')
+    await click(app, 'Add 1 link')
+    await textAppears(app, '.item-label', 'bonus.zip')
+
     await click(app, 'Settings')
-    await waitFor(() => app.evaluate(`(() => {
-      const select = document.querySelector('#theme')
-      if (!select) return false
-      select.value = 'dark'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-      return true
-    })()`), 'theme setting')
+    await selectOption(app, '#theme', 'dark')
     await waitFor(() => app.evaluate('document.documentElement.dataset.theme === "dark"'), 'dark theme')
+    app.requestClose()
+    await app.waitForExit()
     await app.stop()
 
     app = await startDesktop(directory)
     await textAppears(app, '.batch-row', 'Batch 2')
     await click(app, 'Course archives')
-    await waitFor(() => app.evaluate('document.querySelectorAll(".card-layout .link-row").length === 5'), 'five persisted cards')
+    await waitFor(() => app.evaluate('document.querySelectorAll(".card-layout .link-row").length === 6'), 'six persisted cards')
     assert.equal(await app.evaluate('document.querySelector(".link-row .item-label").textContent.includes("Lecture two")'), true)
     assert.equal(await app.evaluate('document.documentElement.dataset.theme'), 'dark')
     await app.send('Emulation.setDeviceMetricsOverride', { width: 800, height: 520, deviceScaleFactor: 1, mobile: false })
     assert.equal(await app.evaluate('document.querySelector(".main-pane").scrollWidth <= document.querySelector(".main-pane").clientWidth'), true)
     await screenshot(app, 'library-dark-narrow')
+    await click(app, 'Settings')
+    await waitFor(() => app.evaluate('document.querySelector("#concurrency")?.value === "3"'), 'persisted concurrency')
     assert.equal(connections, 0)
   } finally {
     await app?.stop()
@@ -268,18 +304,8 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     }
     if (request.url.startsWith('/direct')) headers['Content-Disposition'] = 'attachment; filename="report.zip"'
     response.writeHead(offset ? 206 : 200, headers)
-    if (request.url.startsWith('/direct')) {
-      response.end(payload)
-      return
-    }
-    let position = offset
-    const timer = globalThis.setInterval(() => {
-      const end = Math.min(position + 8 * 1024, payload.length)
-      response.write(payload.subarray(position, end))
-      position = end
-      if (position === payload.length) response.end()
-    }, 55)
-    response.once('close', () => globalThis.clearInterval(timer))
+    if (request.url.startsWith('/direct') || offset) response.end(payload.subarray(offset))
+    else response.write(payload.subarray(0, 8192))
   }).listen(0, '127.0.0.1')
   await once(server, 'listening')
   const origin = `http://127.0.0.1:${server.address().port}`
@@ -287,14 +313,18 @@ test('direct transfers write and resume real bytes, reject web pages and never r
   let app
   const call = (command, args = {}) => app.evaluate(
     `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`,
-  )
+  ).catch((error) => {
+    throw new Error(`${command}: ${error.message}`, { cause: error })
+  })
   const job = (itemId, predicate) => waitFor(async () => (await call('list_jobs')).find(
     (entry) => entry.itemId === itemId && predicate(entry),
   ), 'transfer state')
   try {
     app = await startDesktop(directory)
     await textAppears(app, 'h2', 'No batches yet')
-    const batch = await call('create_batch')
+    await click(app, 'New batch')
+    await waitFor(() => app.evaluate('document.querySelector(\'input[aria-label="Batch name"]\')?.value === "Batch 1"'), 'new batch')
+    const [batch] = await call('list_batches')
     const add = (path, label) => call('add_link', { batchId: batch.id, url: `${origin}${path}`, label, allowDuplicate: false })
     const [direct, slow, page, missing, canceled, interrupted] = await Promise.all([
       add('/direct.zip', 'Direct'), add('/slow.zip', 'Slow'), add('/page', 'Landing'),
@@ -304,7 +334,7 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     assert.deepEqual(await call('list_jobs'), [])
     await writeFile(join(dest, 'report.zip'), 'do not overwrite')
 
-    await app.send('Page.reload')
+    await click(app, 'Batches')
     await click(app, 'Batch 1')
     await click(app, 'Download Direct')
     const completed = await job(direct.id, (entry) => entry.state === 'completed')
@@ -312,6 +342,13 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     assert.deepEqual(await readFile(join(dest, completed.filename)), payload)
     assert.equal(await readFile(join(dest, 'report.zip'), 'utf8'), 'do not overwrite')
     assert.deepEqual(requests.map(({ path }) => path), ['/direct.zip'])
+    await click(app, 'Completed')
+    await textAppears(app, '.transfer-row', 'report (1).zip')
+    await click(app, 'Open file')
+    await textAppears(app, 'dialog[open]', 'Only open files you trust')
+    await click(app, 'Cancel')
+    await click(app, 'Batches')
+    await click(app, 'Batch 1')
 
     await click(app, 'Select Slow')
     await click(app, 'Download selected')
@@ -320,17 +357,24 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     const running = await job(slow.id, (entry) => entry.state === 'downloading' && entry.canPause)
     assert.ok(running.downloadedBytes > 0 && running.downloadedBytes < payload.length)
     assert.equal((await call('start_item', { itemId: slow.id, intent: 'start' })).started, 0)
-    await call('pause_job', { id: running.id })
+    await click(app, 'Downloads')
+    await waitFor(() => app.evaluate('document.querySelector("progress[aria-label=\'Progress for Slow\']")?.value > 0'), 'real progress')
+    await click(app, 'Actions for Slow')
+    await click(app, 'Pause')
     const paused = await job(slow.id, (entry) => entry.state === 'paused')
-    await call('resume_job', { id: paused.id })
+    await click(app, 'Actions for Slow')
+    await click(app, 'Resume')
     const resumed = await job(slow.id, (entry) => entry.state === 'completed')
     assert.equal(resumed.id, paused.id)
     assert.deepEqual(await readFile(join(dest, resumed.filename)), payload)
     assert.ok(requests.some(({ path, range }) => path === '/slow.zip' && range === `bytes=${paused.downloadedBytes}-`))
 
-    const preview = await call('preview_batch', { batchId: batch.id, ids: null })
-    assert.equal(preview.ids.length, 4)
-    assert.equal(preview.skipped, 2)
+    await click(app, 'Batches')
+    await click(app, 'Batch 1')
+    await click(app, 'Download all')
+    await textAppears(app, 'dialog[open]', '4 eligible links')
+    await textAppears(app, 'dialog[open]', '2 links skipped')
+    await click(app, 'Cancel')
     const start = (item) => call('start_item', { itemId: item.id, intent: 'start' })
     await start(page)
     await start(missing)
@@ -343,13 +387,28 @@ test('direct transfers write and resume real bytes, reject web pages and never r
 
     await start(interrupted)
     await job(interrupted.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
-    await app.stop()
+    app.requestClose()
+    await textAppears(app, 'dialog[open] h2', 'Stop downloads and exit?')
+    await click(app, 'Keep Stow open')
+    await job(interrupted.id, (entry) => entry.state === 'downloading')
+    app.requestClose()
+    await click(app, 'Stop and exit', true)
+    await app.waitForExit()
     const count = requests.length
     app = await startDesktop(directory)
     await job(interrupted.id, (entry) => entry.state === 'interrupted')
     await delay(700)
     assert.equal(requests.length, count)
     assert.equal((await call('batch_detail', { id: batch.id })).batch.completedCount, 2)
+    await call('rename_link', { id: direct.id, label: 'Renamed direct link' })
+    await call('remove_link', { id: direct.id })
+    assert.deepEqual(await readFile(join(dest, completed.filename)), payload)
+    await click(app, 'Completed')
+    await textAppears(app, '.transfer-row', 'Link removed')
+    await unlink(join(dest, completed.filename))
+    await click(app, 'Refresh files')
+    await textAppears(app, '.transfer-row', 'File missing')
+    assert.equal((await call('list_jobs')).find(({ id }) => id === completed.id).state, 'completed')
   } finally {
     await app?.stop()
     server.closeAllConnections()

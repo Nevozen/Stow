@@ -27,6 +27,12 @@
     "allow-pause-job",
     "allow-resume-job",
     "allow-cancel-job",
-    "allow-stop-and-exit"
+    "allow-stop-and-exit",
+    "allow-preview-paste",
+    "allow-save-paste",
+    "allow-choose-download-folder",
+    "allow-update-concurrency",
+    "allow-open-downloaded-file",
+    "allow-reveal-downloaded-file"
   ]
 }

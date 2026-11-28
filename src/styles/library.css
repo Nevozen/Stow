@@ -130,7 +130,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .card-layout .table-heading { display: flex; }
 .card-layout .link-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(190px, calc((100% - 36px) / 4))), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(224px, calc((100% - 36px) / 4))), 1fr));
   gap: 12px;
   padding-top: 12px;
 }

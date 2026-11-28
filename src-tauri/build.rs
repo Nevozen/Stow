@@ -21,6 +21,12 @@ fn main() {
         "resume_job",
         "cancel_job",
         "stop_and_exit",
+        "preview_paste",
+        "save_paste",
+        "choose_download_folder",
+        "update_concurrency",
+        "open_downloaded_file",
+        "reveal_downloaded_file",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("could not prepare Stow's desktop resources");

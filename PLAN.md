@@ -103,13 +103,14 @@ Execute incrementally in order. Each milestone should be a working, independentl
 - Verified: MSVC CI passed lint, typecheck, production build, Clippy and seven library tests. The corrected local WebView2 test passed keyboard dialog flows, five offline saves with zero loopback connections, duplicate handling, list/card selection, and recovery of names, order, theme and layout after restarting.
 
 ### M2 — Real downloads [x]
-- Engine interface and production adapter; sidecar/prerequisite setup, queue state machine and persistence. Single download, explicit Download now, confirmed selected/all, supported pause/resume, cancel/retry, collision-safe output, fallback for share links.
+- Engine interface and production HTTP adapter, queue state machine and persistence. Single download, explicit Download now, confirmed selected/all, supported pause/resume, cancel/retry, collision-safe output, fallback for share links.
 - Gate: local controlled HTTP fixture proves real bytes on disk, actual state/progress, failure/cancel/restart behavior, duplicate job prevention, unsupported HTML rejection. Examples: `feat(downloads): Integrate direct file transfer engine`, `feat(downloads): Add selective batch queue`.
 - Verified: The Windows GNU Rust suite and desktop HTTP fixture passed: actual bytes, a collision, progress, same-session resume, cancellation, failure, HTML fallback, and no request on restart. Transfer actions are wired in batch detail.
 
-### M3 — Transfer UI and settings [ ]
+### M3 — Transfer UI and settings [x]
 - Downloads, Completed, missing-file indication, reveal/open, history handling, concurrency and directory settings, close/restart behavior. Bulk paste with validation/duplicate preview. UI polish and accessibility. Only expose speed limit if actually supported.
 - Gate: full product flows in real desktop app where possible; settings persist. Example: `feat(settings): Add persistent download preferences`.
+- Verified: 13 Rust tests and both native WebView2 smoke tests passed. They cover offline bulk review, layout/theme/concurrency persistence, directory validation and persistence, visible transfer progress and completion history, missing-file status, and choosing to stay or stop on close. The tests do not launch a browser or external file handler.
 
 ### M4 — MVP hardening and delivery [ ]
 - Review security, error handling, edge cases, accessibility, UI at different widths, both themes. Check licenses, build/install packaging, version metadata, README actual features and limitations. Test Windows artifact on Windows if possible; do not claim verified on unsupported host. CI should exercise real relevant checks on PRs, including Windows target build where feasible; no publishing/releases/deployment without approval.

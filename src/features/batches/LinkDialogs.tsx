@@ -3,9 +3,10 @@ import { Modal } from '../../components/controls.tsx'
 import { faultCode, faultMessage, library } from '../../lib/library.ts'
 import type { Item } from '../../lib/models.ts'
 
-export function AddLink({ batchId, onClose, onSaved }: {
+export function AddLink({ batchId, onClose, onBulk, onSaved }: {
   batchId: string
   onClose: () => void
+  onBulk: () => void
   onSaved: (item: Item, download: boolean) => Promise<void>
 }) {
   const [url, setUrl] = useState('')
@@ -45,6 +46,7 @@ export function AddLink({ batchId, onClose, onSaved }: {
           <input value={label} placeholder="Use the file name or host" onChange={(event) => setLabel(event.target.value)} />
         </label>
         <p className="muted small">Saving a link does not contact the host or start a download.</p>
+        <div><button type="button" className="button quiet" onClick={onBulk} disabled={busy}>Paste multiple links</button></div>
         {error && <p className={duplicate ? 'warning-text' : 'error'} role="alert">{error}</p>}
         <div className="dialog-actions">
           <button type="button" className="button" onClick={onClose} disabled={busy}>Cancel</button>

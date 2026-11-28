@@ -11,6 +11,7 @@ import { itemJobs, nonterminal, stateLabel, transfers } from '../../lib/transfer
 import type { Intent, Job, Preview } from '../../lib/transfers.ts'
 import { useLoad } from '../../lib/useLoad.ts'
 import { AddLink, RenameLink } from './LinkDialogs.tsx'
+import { BulkPaste } from './BulkPaste.tsx'
 
 interface Props {
   id: string
@@ -45,7 +46,7 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
 }) {
   const { batch, items } = detail
   const [renaming, setRenaming] = useState(renameInitially)
-  const [modal, setModal] = useState<'add' | 'delete' | { edit: Item } | { remove: Item } | { cancel: Job } | { preview: Preview }>()
+  const [modal, setModal] = useState<'add' | 'bulk' | 'delete' | { edit: Item } | { remove: Item } | { cancel: Job } | { preview: Preview }>()
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState(new Set<string>())
   const [error, setError] = useState('')
@@ -208,7 +209,7 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
           <button type="button" className="button primary" onClick={() => void preview([...selected])}>Download selected</button>
         </div>
       </div>}
-      {modal === 'add' && <AddLink batchId={batch.id} onClose={() => setModal(undefined)}
+      {modal === 'add' && <AddLink batchId={batch.id} onClose={() => setModal(undefined)} onBulk={() => setModal('bulk')}
         onSaved={async (item, download) => {
           await reload()
           if (download) {
@@ -218,6 +219,11 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
               setError(`Link saved. ${faultMessage(problem, 'Download could not start.')}`)
             }
           } else setNotice('Link saved to batch.')
+        }} />}
+      {modal === 'bulk' && <BulkPaste batchId={batch.id} onClose={() => setModal(undefined)}
+        onSaved={async (added, skipped) => {
+          await reload()
+          setNotice(`${counted(added, 'link')} saved${skipped ? `; ${skipped} skipped` : ''}.`)
         }} />}
       {modal === 'delete' && <Confirm title="Delete batch?" action="Delete batch" danger onClose={() => setModal(undefined)}
         onConfirm={async () => { await library.deleteBatch(batch.id, true); onBack() }}>

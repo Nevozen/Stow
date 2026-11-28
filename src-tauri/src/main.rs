@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bulk;
 mod commands;
+mod desktop_commands;
 mod fault;
 mod library;
 mod link;
@@ -13,6 +15,7 @@ use tauri::{Emitter, Manager, WindowEvent};
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let library = commands::open_library(app);
             if let (Ok(library), Some(window)) = (&library, app.get_webview_window("main"))
@@ -55,6 +58,12 @@ fn main() {
             transfer_commands::resume_job,
             transfer_commands::cancel_job,
             transfer_commands::stop_and_exit,
+            desktop_commands::preview_paste,
+            desktop_commands::save_paste,
+            desktop_commands::choose_download_folder,
+            desktop_commands::update_concurrency,
+            desktop_commands::open_downloaded_file,
+            desktop_commands::reveal_downloaded_file,
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event

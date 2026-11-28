@@ -15,7 +15,9 @@ export const library = {
   originalUrl: (id: string) => invoke<string>('original_url', { id }),
   openLink: (id: string) => invoke<void>('open_link', { id }),
   settings: () => invoke<Settings>('get_settings'),
-  updatePreferences: (changes: Partial<Settings>) => invoke<Settings>('update_preferences', changes),
+  updatePreferences: (changes: Partial<Pick<Settings, 'theme' | 'layout'>>) => invoke<Settings>('update_preferences', changes),
+  chooseDirectory: (useDefault: boolean) => invoke<Settings>('choose_download_folder', { useDefault }),
+  updateConcurrency: (value: number) => invoke<Settings>('update_concurrency', { value }),
 }
 
 export function faultCode(error: unknown): string | undefined {

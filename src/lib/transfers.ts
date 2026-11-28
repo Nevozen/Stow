@@ -40,6 +40,8 @@ export const transfers = {
   resume: (id: string) => invoke<void>('resume_job', { id }),
   cancel: (id: string) => invoke<void>('cancel_job', { id }),
   stopAndExit: () => invoke<void>('stop_and_exit'),
+  openFile: (id: string) => invoke<void>('open_downloaded_file', { id }),
+  reveal: (id: string) => invoke<void>('reveal_downloaded_file', { id }),
 }
 
 export const stateLabel: Record<JobState, string> = {

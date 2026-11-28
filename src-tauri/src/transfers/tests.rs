@@ -85,7 +85,12 @@ fn startup_interrupts_pending_attempts_without_dispatching_them() {
     let url = format!("http://{}/file.zip", server.local_addr().unwrap());
     let item = library.add_item(&batch.id, &url, "", false).unwrap();
     let work = library
-        .enqueue(None, std::slice::from_ref(&item.id), Intent::Start, temp.path())
+        .enqueue(
+            None,
+            std::slice::from_ref(&item.id),
+            Intent::Start,
+            temp.path(),
+        )
         .unwrap();
     assert_eq!(library.remove_item(&item.id), Err(Fault::ITEM_BUSY));
     drop(library);

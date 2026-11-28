@@ -5,6 +5,8 @@ export type Direction = 'up' | 'down'
 export interface Settings {
   theme: Theme
   layout: Layout
+  downloadDirectory: string | null
+  concurrency: number
 }
 
 export interface Batch {

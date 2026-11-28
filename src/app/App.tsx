@@ -1,17 +1,18 @@
 import { getVersion } from '@tauri-apps/api/app'
 import { listen } from '@tauri-apps/api/event'
-import { Layers, Settings as SettingsIcon } from 'lucide-react'
+import { Archive, Download, Layers, Settings as SettingsIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { BatchView } from '../features/batches/BatchView.tsx'
 import { Confirm } from '../components/Confirm.tsx'
+import { BatchView } from '../features/batches/BatchView.tsx'
 import { Overview } from '../features/batches/Overview.tsx'
+import { TransferPages } from '../features/downloads/TransferPages.tsx'
 import { Preferences } from '../features/settings/Preferences.tsx'
 import { library } from '../lib/library.ts'
 import type { Settings } from '../lib/models.ts'
 import { nonterminal, transfers } from '../lib/transfers.ts'
 import { useLoad } from '../lib/useLoad.ts'
 
-type Page = { type: 'overview' | 'settings' } | { type: 'batch'; id: string; rename: boolean }
+type Page = { type: 'overview' | 'settings' | 'downloads' | 'completed' } | { type: 'batch'; id: string; rename: boolean }
 
 export function App() {
   const [page, setPage] = useState<Page>({ type: 'overview' })
@@ -39,11 +40,12 @@ export function App() {
 
   function go(to: Page) {
     pane.current?.scrollTo(0, 0)
+    if (to.type === 'downloads' || to.type === 'completed') void refreshJobs()
     setPage(to)
   }
 
   const overview = () => go({ type: 'overview' })
-  const savePreferences = async (changes: Partial<Settings>) => {
+  const savePreferences = async (changes: Partial<Pick<Settings, 'theme' | 'layout'>>) => {
     setSettings(await library.updatePreferences(changes))
   }
 
@@ -52,8 +54,14 @@ export function App() {
       <aside className="sidebar">
         <div className="wordmark">Stow</div>
         <nav aria-label="Workspace">
-          <button type="button" className="nav-item" aria-current={page.type !== 'settings' ? 'page' : undefined} onClick={overview}>
+          <button type="button" className="nav-item" aria-current={page.type === 'overview' || page.type === 'batch' ? 'page' : undefined} onClick={overview}>
             <Layers size={17} aria-hidden="true" /> Batches
+          </button>
+          <button type="button" className="nav-item" aria-current={page.type === 'downloads' ? 'page' : undefined} onClick={() => go({ type: 'downloads' })}>
+            <Download size={17} aria-hidden="true" /> Downloads
+          </button>
+          <button type="button" className="nav-item" aria-current={page.type === 'completed' ? 'page' : undefined} onClick={() => go({ type: 'completed' })}>
+            <Archive size={17} aria-hidden="true" /> Completed
           </button>
         </nav>
         <nav className="bottom-nav" aria-label="Preferences">
@@ -74,12 +82,16 @@ export function App() {
             onLayout={(layout) => savePreferences({ layout })} onBack={overview}
             jobs={jobs ?? []} refreshJobs={refreshJobs} transferError={transferError} />
         ) : page.type === 'settings' ? (
-          <Preferences settings={settings} version={version} onChange={savePreferences} />
+          <Preferences settings={settings} version={version} onChange={savePreferences}
+            onChooseDirectory={async (useDefault) => setSettings(await library.chooseDirectory(useDefault))}
+            onConcurrency={async (value) => { setSettings(await library.updateConcurrency(value)); await refreshJobs() }} />
+        ) : page.type === 'downloads' || page.type === 'completed' ? (
+          <TransferPages key={page.type} completedPage={page.type === 'completed'} jobs={jobs} error={transferError} refresh={refreshJobs} />
         ) : (
           <Overview open={(id, rename = false) => go({ type: 'batch', id, rename })} />
         )}
       </main>
-      {exitRequested && <Confirm title="Stop downloads and exit?" action="Stop and exit" danger
+      {exitRequested && <Confirm title="Stop downloads and exit?" action="Stop and exit" dismiss="Keep Stow open" danger
         onClose={() => setExitRequested(false)} onConfirm={transfers.stopAndExit}>
         <p>Queued, downloading, and paused transfers will stop. Your links and history stay saved. Retry interrupted downloads when you reopen Stow.</p>
       </Confirm>}
