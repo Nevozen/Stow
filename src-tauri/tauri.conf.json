@@ -28,6 +28,9 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "publisher": "Nevozen",
+    "category": "Utility",
+    "shortDescription": "A local-first, batch-first download manager",
     "icon": ["icons/icon.ico", "icons/icon.png"]
   }
 }

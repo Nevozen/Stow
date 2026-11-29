@@ -43,7 +43,7 @@ pub async fn list_jobs(
     .map_err(|_| Fault::ENGINE)?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn start_item(
     state: State<'_, TransferState>,
     item_id: String,
@@ -55,7 +55,7 @@ pub fn start_item(
         .enqueue(None, &[item_id], intent, priority.unwrap_or_default())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn preview_batch(
     state: State<'_, TransferState>,
     batch_id: String,
@@ -64,7 +64,7 @@ pub fn preview_batch(
     state.get()?.preview(&batch_id, ids)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn start_batch(
     state: State<'_, TransferState>,
     batch_id: String,
@@ -79,7 +79,7 @@ pub fn start_batch(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pause_job(
     state: State<'_, TransferState>,
     browser: State<'_, BrowserState>,
@@ -93,7 +93,7 @@ pub fn pause_job(
     state.get()?.pause(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn resume_job(
     state: State<'_, TransferState>,
     browser: State<'_, BrowserState>,
@@ -107,7 +107,7 @@ pub fn resume_job(
     state.get()?.resume(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pause_all(state: State<'_, TransferState>, browser: State<'_, BrowserState>) -> Result<u32> {
     let mut paused = state.get()?.pause_all()?;
     if let Ok(browser) = &browser.0
@@ -118,7 +118,7 @@ pub fn pause_all(state: State<'_, TransferState>, browser: State<'_, BrowserStat
     Ok(paused)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn resume_all(
     state: State<'_, TransferState>,
     browser: State<'_, BrowserState>,
@@ -143,7 +143,7 @@ pub fn remove_jobs(
         .remove_jobs(&ids, delete_files.unwrap_or(false))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_job_priority(
     state: State<'_, TransferState>,
     id: String,
@@ -152,12 +152,12 @@ pub fn set_job_priority(
     state.get()?.set_job_priority(&id, priority)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_job(state: State<'_, TransferState>, id: String, name: String) -> Result<String> {
     state.get()?.rename_job(&id, &name)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cancel_job(
     state: State<'_, TransferState>,
     browser: State<'_, BrowserState>,

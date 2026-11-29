@@ -15,7 +15,7 @@ use crate::{
     transfers::{JobState, files},
 };
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn preview_paste(
     state: State<'_, LibraryState>,
     batch_id: String,
@@ -24,7 +24,7 @@ pub fn preview_paste(
     state.get()?.preview_paste(&batch_id, &input)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_paste(
     state: State<'_, LibraryState>,
     batch_id: String,
@@ -87,12 +87,12 @@ fn apply_directory(library: &Library, path: Option<&Path>) -> Result<Settings> {
     library.settings()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_concurrency(transfers: State<'_, TransferState>, value: u8) -> Result<Settings> {
     transfers.get()?.update_concurrency(value)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_speed_limit(
     transfers: State<'_, TransferState>,
     value: Option<u64>,
@@ -100,17 +100,17 @@ pub fn update_speed_limit(
     transfers.get()?.update_speed_limit(value)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_connections(transfers: State<'_, TransferState>, value: u8) -> Result<Settings> {
     transfers.get()?.update_connections(value)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_remember_sessions(state: State<'_, LibraryState>, value: bool) -> Result<Settings> {
     state.get()?.update_remember_sessions(value)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn forget_sessions(state: State<'_, LibraryState>, item_id: Option<String>) -> Result<()> {
     state.get()?.forget_sessions(item_id.as_deref())
 }
@@ -173,12 +173,12 @@ pub async fn choose_batch_thumbnail(
     Ok(true)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_batch_thumbnail(state: State<'_, LibraryState>, batch_id: String) -> Result<()> {
     state.get()?.remove_thumbnail(&batch_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn batch_thumbnail(state: State<'_, LibraryState>, batch_id: String) -> Result<Option<String>> {
     state.get()?.thumbnail_data(&batch_id)
 }

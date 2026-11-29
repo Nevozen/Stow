@@ -102,6 +102,14 @@ pub enum Intent {
     Redownload,
 }
 
+/// A running job asked to stop that hasn't reached its next state yet.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stopping {
+    Pausing,
+    Canceling,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
@@ -127,6 +135,7 @@ pub struct Job {
     pub resumable: bool,
     pub speed_bytes: Option<u64>,
     pub missing: bool,
+    pub stopping: Option<Stopping>,
 }
 
 impl Job {
@@ -525,5 +534,6 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         resumable: false,
         speed_bytes: None,
         missing: false,
+        stopping: None,
     })
 }

@@ -1,5 +1,8 @@
 use std::{
-    sync::{Mutex, MutexGuard},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -17,6 +20,9 @@ struct Bucket {
 /// unlimited. Waiters recompute their delay whenever the rate changes.
 pub struct Throttle {
     bucket: Mutex<Bucket>,
+    /// Lock-free fast path: every network chunk asks, and most of the time
+    /// there is no limit at all.
+    limited: AtomicBool,
     changed: Notify,
 }
 
@@ -28,16 +34,23 @@ impl Throttle {
                 balance: 0.0,
                 at: Instant::now(),
             }),
+            limited: AtomicBool::new(rate.is_some()),
             changed: Notify::new(),
         }
     }
 
     pub fn set_rate(&self, rate: Option<u64>) {
-        self.lock().rate = rate;
+        let mut bucket = self.lock();
+        bucket.rate = rate;
+        self.limited.store(rate.is_some(), Ordering::Release);
+        drop(bucket);
         self.changed.notify_waiters();
     }
 
     pub async fn take(&self, bytes: usize) {
+        if !self.limited.load(Ordering::Acquire) {
+            return;
+        }
         let mut charged = false;
         loop {
             let notified = self.changed.notified();

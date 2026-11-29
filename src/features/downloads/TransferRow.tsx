@@ -73,7 +73,11 @@ export function TransferRow({ job, handlers }: { job: Job; handlers: RowHandlers
         {job.priority === 'low' && (
           <span className="priority-chip low"><ArrowDown size={11} aria-hidden="true" /> Low</span>
         )}
-        <span className={`chip state-${job.source === 'browser' ? 'browser' : job.state}`}>{stateLabel[job.state]}</span>
+        {job.stopping
+          ? <span className={`chip ${job.stopping === 'pausing' ? 'state-paused' : 'state-canceled'}`} role="status">
+              {job.stopping === 'pausing' ? 'Pausing…' : 'Canceling…'}
+            </span>
+          : <span className={`chip state-${job.source === 'browser' ? 'browser' : job.state}`}>{stateLabel[job.state]}</span>}
       </div>
       <div className="row-actions">
         {job.canPause && (
@@ -91,7 +95,7 @@ export function TransferRow({ job, handlers }: { job: Job; handlers: RowHandlers
             <RotateCw size={15} aria-hidden="true" />
           </IconButton>
         )}
-        {nonterminal(job) && (
+        {nonterminal(job) && !job.stopping && (
           <IconButton className="round" label={`Cancel ${job.label}`} onClick={() => handlers.onCancel(job)}>
             <X size={15} aria-hidden="true" />
           </IconButton>

@@ -20,6 +20,7 @@ function job(partial: Partial<Job>): Job {
     createdAt: '2026-01-01T00:00:00Z',
     finishedAt: null,
     missing: false,
+    stopping: null,
     canPause: true,
     canResume: false,
     canCancel: true,

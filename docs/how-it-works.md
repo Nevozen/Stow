@@ -25,8 +25,17 @@ When a fresh response reports a total of at least 2 MiB, advertises
 the transfer splits into as many segments as the connections setting allows,
 preallocates the partial file, and lets finished connections steal halves of
 the slowest remaining segment. A server that refuses extra connections simply
-gets fewer; the download continues on the connections that work. Resumed
+gets fewer; the download continues on the connections that work. That includes
+extra connections answered with 403, 416, or a plain 200 for the same file;
+503, 429, and similar busy answers are retried with backoff first. Resumed
 transfers reopen every unfinished segment with a checked Range request.
+
+The preallocated partial is an NTFS sparse file, so a connection writing near
+the end of a large file doesn't make Windows zero-fill everything before it.
+On volumes without sparse files (FAT32, exFAT), Stow downloads over a single
+sequential connection instead. File writes and the final flush run off the
+interface threads. Pause and Cancel take effect within a moment; the row shows
+"Pausing…" or "Canceling…" until the transfer has stopped.
 
 Known share pages and detected HTML responses are not saved as files. Public
 Google Drive and MediaFire share links are resolved in-app (confirmation forms
@@ -51,6 +60,9 @@ destination. The next launch records interrupted attempts without touching those
 files or recontacting the host; retry is explicit.
 
 ## Local data
+
+Only one copy of Stow runs at a time: the library is locked while it's open,
+and opening Stow again brings the running window to the front.
 
 The application ID is `com.nevozen.stow`. On Windows the library is
 `%LOCALAPPDATA%\com.nevozen.stow\stow.sqlite3`. It includes original URLs,

@@ -59,6 +59,9 @@ pub struct Progress {
 }
 
 const SPEED_WINDOW: Duration = Duration::from_secs(2);
+/// Progress arrives per network chunk (thousands per second across many
+/// connections); one speed sample per interval is plenty.
+const SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Shared progress plus a rolling window of byte samples used to estimate the
 /// current transfer rate.
@@ -75,16 +78,15 @@ impl Meter {
     }
 
     fn update(&mut self, progress: Progress) {
-        let now = Instant::now();
-        self.prune(now);
-        if self
-            .samples
-            .back()
-            .is_none_or(|(_, bytes)| *bytes != progress.downloaded)
-        {
-            self.samples.push_back((now, progress.downloaded));
-        }
         self.progress = progress;
+        let now = Instant::now();
+        if self.samples.back().is_some_and(|(at, bytes)| {
+            *bytes == progress.downloaded || now.duration_since(*at) < SAMPLE_INTERVAL
+        }) {
+            return;
+        }
+        self.prune(now);
+        self.samples.push_back((now, progress.downloaded));
     }
 
     pub(crate) fn inspect(&mut self) -> (Progress, u64) {
@@ -352,6 +354,9 @@ impl Partial {
 
 pub enum Outcome {
     Ready(Partial),
+    /// A finished file already flushed and moved into place off the queue
+    /// lock by `settle` in the transfers module.
+    Published(Result<Published>),
     Paused(Partial),
     Restart,
     Stopped,
@@ -843,10 +848,9 @@ impl HttpEngine {
         let count = (usize::from(connections))
             .min((total / SEGMENT_MIN_PART) as usize)
             .max(1);
-        if count < 2 {
+        if count < 2 || !partial.output.preallocate(total)? {
             return Ok(false);
         }
-        partial.output.preallocate(total)?;
         let mut list = Vec::with_capacity(count + 8);
         let step = total / count as u64;
         for index in 0..count {
@@ -897,6 +901,11 @@ impl HttpEngine {
         let Some(validator) = partial.validator.clone() else {
             return Err(Fault::RANGE_CHANGED.into());
         };
+        // Connections listen to a local stop signal that mirrors the job's,
+        // so one failing connection can stop its siblings gracefully: each
+        // finishes its in-flight write and records its position instead of
+        // being aborted mid-write.
+        let (stop, listen) = watch::channel(*signal.borrow());
         let mut set = JoinSet::new();
         let workers =
             usize::from(request.connections).saturating_sub(usize::from(response.is_some()));
@@ -906,7 +915,7 @@ impl HttpEngine {
                 Arc::clone(&shared),
                 Arc::clone(meter),
                 Arc::clone(throttle),
-                signal.clone(),
+                listen.clone(),
             ));
         }
         for _ in 0..workers.min(16) {
@@ -918,21 +927,48 @@ impl HttpEngine {
                 validator: validator.clone(),
                 meter: Arc::clone(meter),
                 throttle: Arc::clone(throttle),
-                signal: signal.clone(),
+                signal: listen.clone(),
+                strict: false,
             };
             set.spawn(async move { worker.run().await });
         }
+        drop(listen);
         let mut failure = None;
-        while let Some(result) = set.join_next().await {
-            let flow = match result {
-                Ok(Ok(())) => continue,
-                Ok(Err(flow)) => flow,
-                Err(_) => Flow::Error(Fault::ENGINE),
-            };
-            failure = Some(flow);
-            set.abort_all();
-            while set.join_next().await.is_some() {}
-            break;
+        let mut forwarding = true;
+        loop {
+            tokio::select! {
+                joined = set.join_next() => {
+                    let Some(result) = joined else { break };
+                    let flow = match result {
+                        Ok(Ok(())) => None,
+                        Ok(Err(flow)) => Some(flow),
+                        Err(_) => Some(Flow::Error(Fault::ENGINE)),
+                    };
+                    if let Some(flow) = flow
+                        && failure.is_none()
+                    {
+                        failure = Some(flow);
+                        stop.send_if_modified(|value| {
+                            let idle = *value == Signal::Run;
+                            if idle {
+                                *value = Signal::Interrupt;
+                            }
+                            idle
+                        });
+                    }
+                }
+                changed = signal.changed(), if forwarding => {
+                    if changed.is_err() {
+                        forwarding = false;
+                        stop.send_replace(Signal::Interrupt);
+                    } else {
+                        let value = *signal.borrow_and_update();
+                        if value != Signal::Run {
+                            stop.send_replace(value);
+                        }
+                    }
+                }
+            }
         }
         if let Some(flow) = failure {
             return Err(flow);
@@ -949,6 +985,7 @@ impl HttpEngine {
             meter: Arc::clone(meter),
             throttle: Arc::clone(throttle),
             signal: signal.clone(),
+            strict: true,
         };
         while !shared.complete() {
             let before = shared.downloaded();
@@ -976,12 +1013,16 @@ struct Worker {
     meter: Arc<Mutex<Meter>>,
     throttle: Arc<Throttle>,
     signal: watch::Receiver<Signal>,
+    /// The lone cleaner connection treats a refused range as a job failure;
+    /// parallel connections just stop and leave the work to the others.
+    strict: bool,
 }
 
 impl Worker {
     /// Claim segments and fetch them until no work is claimable. Each failed
     /// segment gets up to three retries with backoff; a segment that still
-    /// fails is released and this connection stops.
+    /// fails, or that the server refuses outright, is released and this
+    /// connection stops.
     async fn run(&mut self) -> std::result::Result<(), Flow> {
         while let Some((index, _, _)) = self.shared.acquire() {
             let mut failures = 0usize;
@@ -999,6 +1040,10 @@ impl Worker {
                             &mut self.signal,
                         )
                         .await?;
+                    }
+                    Err(SegmentFail::Refused) => {
+                        self.shared.release(index);
+                        return Ok(());
                     }
                     Err(SegmentFail::Flow(flow)) => return Err(flow),
                 }
@@ -1032,12 +1077,26 @@ impl Worker {
                 validate_segment(&response, position, end, self.shared.total, &self.validator)
                     .map_err(SegmentFail::Flow)?;
             }
-            StatusCode::TOO_MANY_REQUESTS
+            StatusCode::REQUEST_TIMEOUT
+            | StatusCode::TOO_MANY_REQUESTS
             | StatusCode::INTERNAL_SERVER_ERROR
             | StatusCode::BAD_GATEWAY
             | StatusCode::SERVICE_UNAVAILABLE
             | StatusCode::GATEWAY_TIMEOUT => return Err(SegmentFail::Retry),
-            _ => return Err(SegmentFail::Flow(Flow::Error(Fault::RANGE_CHANGED))),
+            // A full 200 body means If-Range found a different file.
+            StatusCode::OK if !self.validator.matches(&response) => {
+                return Err(SegmentFail::Flow(Flow::Error(Fault::RANGE_CHANGED)));
+            }
+            status if self.strict => {
+                return Err(SegmentFail::Flow(Flow::Error(match status {
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Fault::HTTP_PERMISSION,
+                    StatusCode::NOT_FOUND | StatusCode::GONE => Fault::HTTP_MISSING,
+                    _ => Fault::RANGE_CHANGED,
+                })));
+            }
+            // Many hosts cap connections per client and answer extras with
+            // 403/416 or a plain 200; the remaining connections finish.
+            _ => return Err(SegmentFail::Refused),
         }
         loop {
             let Some(mut chunk) = request_or_stop(response.chunk(), &mut self.signal)
@@ -1052,8 +1111,8 @@ impl Worker {
                     return Ok(());
                 }
                 let count = ((end - position).min(chunk.len() as u64)) as usize;
-                self.shared
-                    .file_write(position, &chunk[..count])
+                write_segment(&self.shared, position, chunk.slice(..count))
+                    .await
                     .map_err(|error| SegmentFail::Flow(Flow::Error(error)))?;
                 self.shared.advance(index, count as u64);
                 chunk = chunk.slice(count..);
@@ -1070,6 +1129,7 @@ impl Worker {
 /// versus job-level Flow (signal stop, RANGE_CHANGED, storage).
 enum SegmentFail {
     Retry,
+    Refused,
     Flow(Flow),
 }
 
@@ -1097,6 +1157,19 @@ impl Segments {
     }
 }
 
+/// Write one chunk on the blocking pool so a slow disk, antivirus scan, or
+/// network drive never stalls the async runtime that also serves the UI.
+async fn write_segment(
+    shared: &Arc<Segments>,
+    position: u64,
+    bytes: impl AsRef<[u8]> + Send + 'static,
+) -> Result<()> {
+    let shared = Arc::clone(shared);
+    tokio::task::spawn_blocking(move || shared.file_write(position, bytes.as_ref()))
+        .await
+        .map_err(|_| Fault::ENGINE)?
+}
+
 /// The first connection: stream the already-open 200 response, writing its
 /// segment positionally. When it reaches its segment end and the next
 /// contiguous segment is still idle, absorb it and keep streaming — this is
@@ -1117,7 +1190,7 @@ async fn run_primary(
             }
             let (position, end) = shared.bounds(0);
             let count = ((end - position).min(chunk.len() as u64)) as usize;
-            shared.file_write(position, &chunk[..count])?;
+            write_segment(&shared, position, chunk.slice(..count)).await?;
             shared.advance(0, count as u64);
             chunk = chunk.slice(count..);
             update(&meter, segment_progress(&shared));

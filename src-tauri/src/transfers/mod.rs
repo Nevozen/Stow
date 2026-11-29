@@ -285,7 +285,7 @@ impl Transfers {
             let outcome = engine
                 .follow(takeover.opened, &request, &meter, &throttle, listen)
                 .await;
-            transfers.finish(work, outcome);
+            transfers.finish(work, settle(outcome).await);
         });
         Ok(())
     }
@@ -308,7 +308,13 @@ impl Transfers {
                     job.downloaded_bytes = progress.downloaded;
                     job.total_bytes = progress.total;
                     job.resumable = progress.resumable;
-                    job.can_pause = *running.signal.borrow() == Signal::Run;
+                    let signal = *running.signal.borrow();
+                    job.can_pause = signal == Signal::Run;
+                    job.stopping = match signal {
+                        Signal::Run => None,
+                        Signal::Pause => Some(history::Stopping::Pausing),
+                        Signal::Cancel | Signal::Interrupt => Some(history::Stopping::Canceling),
+                    };
                     job.speed_bytes = Some(speed);
                 } else if queue.pending.iter().any(|work| work.id == job.id) {
                     job.can_pause = true;
@@ -319,13 +325,20 @@ impl Transfers {
             }
             jobs
         };
+        // Polled twice a second: resolve each download directory once per
+        // call instead of once per completed file.
+        let mut directories: HashMap<PathBuf, bool> = HashMap::new();
         for job in jobs
             .iter_mut()
             .filter(|job| job.state == JobState::Completed)
         {
-            job.missing = !job
-                .path()
-                .is_some_and(|path| files::is_managed_file(&job.directory, &path));
+            let directory_ok = *directories
+                .entry(job.directory.clone())
+                .or_insert_with(|| files::verify_directory(&job.directory).is_ok());
+            job.missing = !(directory_ok
+                && job.path().is_some_and(|path| {
+                    path.parent() == Some(job.directory.as_path()) && files::is_plain_file(&path)
+                }));
         }
         Ok(jobs)
     }
@@ -755,7 +768,7 @@ impl Transfers {
                         listen,
                     )
                     .await;
-                transfers.finish(work, outcome);
+                transfers.finish(work, settle(outcome).await);
             });
         }
         Ok(())
@@ -770,6 +783,24 @@ impl Transfers {
         let (progress, _) = running.inspect();
         let id = work.id.clone();
         let result = match (signal, outcome) {
+            // Complete on disk: a Cancel that lost the race can't undo it.
+            (_, Outcome::Published(Ok(file))) => self.library.transition(
+                &id,
+                JobState::Downloading,
+                End {
+                    state: JobState::Completed,
+                    progress,
+                    file: Some(&file),
+                    fault: None,
+                },
+            ),
+            (_, Outcome::Published(Err(error))) => self.change(
+                &id,
+                JobState::Downloading,
+                JobState::Failed,
+                progress,
+                Some(error),
+            ),
             (Signal::Cancel, _) => self.change(
                 &id,
                 JobState::Downloading,
@@ -886,5 +917,19 @@ impl Transfers {
                 fault,
             },
         )
+    }
+}
+
+/// Publish a finished download on the blocking pool before `finish` takes
+/// the queue lock: flushing a multi-gigabyte file can take seconds, and the
+/// UI's list polling, pause, and cancel all need that lock.
+async fn settle(outcome: Outcome) -> Outcome {
+    match outcome {
+        Outcome::Ready(partial) => Outcome::Published(
+            tokio::task::spawn_blocking(move || partial.publish())
+                .await
+                .unwrap_or(Err(Fault::ENGINE)),
+        ),
+        other => other,
     }
 }

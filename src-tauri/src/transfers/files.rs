@@ -15,6 +15,7 @@ pub struct Output {
     partial: NamedTempFile,
     root: PathBuf,
     filename: String,
+    sparse: bool,
     #[cfg(windows)]
     _directory: File,
 }
@@ -54,15 +55,29 @@ impl Output {
             partial,
             root: root.to_owned(),
             filename: safe_filename(suggested),
+            sparse: false,
             #[cfg(windows)]
             _directory: lease,
         })
     }
 
     /// Grow the partial file to the declared total up front so segmented
-    /// connections can write disjoint ranges positionally.
-    pub fn preallocate(&self, len: u64) -> Result<()> {
-        self.partial.as_file().set_len(len).map_err(storage)
+    /// connections can write disjoint ranges positionally. On Windows the
+    /// file is made sparse first: NTFS otherwise zero-fills everything up to
+    /// a far-offset write inside that write call, which stalls a connection
+    /// (and the disk) for many seconds on large files. Returns false without
+    /// growing the file when the volume can't do sparse files (FAT32/exFAT),
+    /// so the caller downloads over a single sequential connection instead.
+    pub fn preallocate(&mut self, len: u64) -> Result<bool> {
+        #[cfg(windows)]
+        {
+            if set_sparse(self.partial.as_file(), true).is_err() {
+                return Ok(false);
+            }
+            self.sparse = true;
+        }
+        self.partial.as_file().set_len(len).map_err(storage)?;
+        Ok(true)
     }
 
     /// Positional write used by segmented connections. Writes the whole
@@ -85,6 +100,11 @@ impl Output {
     pub fn publish(self, bytes: u64) -> Result<Published> {
         if self.partial.as_file().metadata().map_err(storage)?.len() != bytes {
             return Err(Fault::STORAGE);
+        }
+        // Every range is written by now, so clearing the flag fills no holes.
+        #[cfg(windows)]
+        if self.sparse {
+            let _ = set_sparse(self.partial.as_file(), false);
         }
         self.partial.as_file().sync_all().map_err(storage)?;
         verify_directory(&self.root)?;
@@ -111,22 +131,26 @@ impl Output {
 }
 
 pub fn is_managed_file(root: &Path, path: &Path) -> bool {
-    path.parent() == Some(root)
-        && verify_directory(root).is_ok()
-        && fs::symlink_metadata(path).is_ok_and(|metadata| {
-            if !metadata.is_file() {
+    path.parent() == Some(root) && verify_directory(root).is_ok() && is_plain_file(path)
+}
+
+/// A regular file that is not a symlink or other reparse point. Callers that
+/// check many files in one directory verify the directory once themselves.
+pub fn is_plain_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| {
+        if !metadata.is_file() {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
                 return false;
             }
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    return false;
-                }
-            }
-            true
-        })
+        }
+        true
+    })
 }
 
 /// Move a managed file into another managed directory without overwriting.
@@ -259,6 +283,45 @@ pub(crate) fn positional_write(file: &File, offset: u64, bytes: &[u8]) -> Result
     }
 }
 
+#[cfg(windows)]
+fn set_sparse(file: &File, sparse: bool) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::{
+        IO::DeviceIoControl,
+        Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE},
+    };
+    let buffer = FILE_SET_SPARSE_BUFFER { SetSparse: sparse };
+    let mut returned = 0u32;
+    // SAFETY: the handle is a live file handle owned by `file`; the input
+    // buffer outlives this synchronous call and no output buffer is used.
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_SPARSE,
+            (&raw const buffer).cast(),
+            size_of::<FILE_SET_SPARSE_BUFFER>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// True when Windows reports the file as sparse; used by tests.
+#[cfg(all(windows, test))]
+pub(crate) fn is_sparse(file: &File) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SPARSE_FILE;
+    file.metadata()
+        .is_ok_and(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0)
+}
+
 pub(crate) fn storage(error: io::Error) -> Fault {
     if error.kind() == io::ErrorKind::PermissionDenied {
         Fault::DIRECTORY_PERMISSION
@@ -336,6 +399,37 @@ pub(crate) fn numbered(name: &str, number: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn preallocated_partials_are_sparse_until_publish() {
+        let root = tempfile::tempdir().unwrap();
+        let root = directory(root.path()).unwrap();
+        let mut output = Output::create(&root, "big.bin").unwrap();
+        let total = 512 * 1024 * 1024;
+        assert!(output.preallocate(total).unwrap());
+        assert!(is_sparse(output.partial.as_file()));
+        // A far-offset write into a sparse file must not zero-fill the gap.
+        let started = std::time::Instant::now();
+        output.write_at(total - 4096, &[7; 4096]).unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "far-offset write stalled: {:?}",
+            started.elapsed()
+        );
+        drop(output);
+
+        let mut output = Output::create(&root, "small.bin").unwrap();
+        let total = 4 * 1024 * 1024u64;
+        assert!(output.preallocate(total).unwrap());
+        for offset in (0..total).step_by(1024 * 1024) {
+            output.write_at(offset, &vec![3; 1024 * 1024]).unwrap();
+        }
+        let published = output.publish(total).unwrap();
+        let file = File::open(&published.path).unwrap();
+        assert!(!is_sparse(&file), "published files drop the sparse flag");
+        assert_eq!(file.metadata().unwrap().len(), total);
+    }
 
     #[test]
     fn rejects_paths_and_device_names_as_filenames() {

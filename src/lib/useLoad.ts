@@ -10,7 +10,9 @@ export function useLoad<T>(load: () => Promise<T>) {
     try {
       const value = await load()
       if (request.current === current) {
-        setData(value)
+        // Polling mostly returns what we already have; keeping the old object
+        // lets React skip the re-render.
+        setData((previous) => previous !== null && JSON.stringify(previous) === JSON.stringify(value) ? previous : value)
         setError('')
       }
     } catch (problem) {
