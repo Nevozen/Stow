@@ -11,17 +11,19 @@ import type { SortChoice, SortKey } from '../../lib/sort.ts'
 import { itemJobs, nonterminal, transfers } from '../../lib/transfers.ts'
 import type { Job } from '../../lib/transfers.ts'
 import { BrowserFallback } from './BrowserHandoff.tsx'
+import { CompletedRow, useCompletedRows } from './CompletedRow.tsx'
 import { TransferRow } from './TransferRow.tsx'
 import type { RowHandlers } from './TransferRow.tsx'
 import { CustomLimit, PauseRestart, RenameFile, SPEED_PRESETS, SpeedChart, SpeedGauge, needsPauseConfirm, stopped } from './transferUi.tsx'
 
-type Filter = 'all' | 'active' | 'paused' | 'stopped'
+type Filter = 'all' | 'active' | 'paused' | 'completed' | 'stopped'
 
 type Confirmation =
   | { kind: 'cancel'; job: Job }
   | { kind: 'pause'; job: Job }
   | { kind: 'pauseAll'; restarting: number }
   | { kind: 'clear'; count: number }
+  | { kind: 'clearCompleted'; count: number }
   | { kind: 'rename'; job: Job }
 
 const SORT_STORAGE = 'stow:downloads-sort'
@@ -72,6 +74,7 @@ const FILTERS: readonly { value: Filter; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'active', label: 'Active' },
   { value: 'paused', label: 'Paused' },
+  { value: 'completed', label: 'Completed' },
   { value: 'stopped', label: 'Stopped' },
 ]
 
@@ -80,6 +83,7 @@ const speedHistory: number[] = []
 
 export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: DownloadPageProps) {
   const { notice, problem, run, setNotice, setProblem } = useRunner(refresh)
+  const completedRows = useCompletedRows({ run, refresh, setNotice })
   const [filter, setFilter] = useState<Filter>('all')
   const [search, setSearch] = useState('')
   const [confirm, setConfirm] = useState<Confirmation>()
@@ -93,11 +97,12 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
     localStorage.setItem(SORT_STORAGE, JSON.stringify(next))
   }
 
-  const all = (jobs ?? []).filter((job) => job.state !== 'completed')
+  const all = jobs ?? []
   const byState = (states: Filter) =>
     states === 'all' ? all
       : states === 'active' ? all.filter((job) => job.state === 'downloading' || job.state === 'queued')
       : states === 'paused' ? all.filter((job) => job.state === 'paused')
+      : states === 'completed' ? all.filter((job) => job.state === 'completed')
       : all.filter(stopped)
   const term = search.trim().toLowerCase()
   const shown = sortJobs(byState(filter).filter((job) =>
@@ -112,6 +117,7 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
   const pausable = all.filter((job) => job.canPause)
   const restartCount = pausable.filter(needsPauseConfirm).length
   const stoppedCount = byState('stopped').length
+  const completedCount = byState('completed').length
   const totalSpeed = downloading.reduce((sum, job) => sum + (job.speedBytes ?? 0), 0)
 
   useEffect(() => {
@@ -120,14 +126,13 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
   }, [jobs, totalSpeed])
   const [speedValue, speedUnit] = formatSpeed(totalSpeed).split(' ')
 
-  const summary = all.length === 0
-    ? 'Transfers you started from your batches.'
-    : [
-        downloading.length > 0 ? `${downloading.length} downloading` : '',
-        queued.length > 0 ? `${queued.length} queued` : '',
-        pausedCount > 0 ? `${pausedCount} paused` : '',
-        totalSpeed > 0 ? formatSpeed(totalSpeed) : '',
-      ].filter(Boolean).join(' · ')
+  const activity = [
+    downloading.length > 0 ? `${downloading.length} downloading` : '',
+    queued.length > 0 ? `${queued.length} queued` : '',
+    pausedCount > 0 ? `${pausedCount} paused` : '',
+    totalSpeed > 0 ? formatSpeed(totalSpeed) : '',
+  ].filter(Boolean).join(' · ')
+  const summary = activity || 'Transfers and finished files.'
 
   function menu(job: Job): Action[] {
     const itemId = job.itemId
@@ -218,6 +223,7 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
             <li><span className="dot downloading" aria-hidden="true" />Downloading<strong>{downloading.length}</strong></li>
             <li><span className="dot queued" aria-hidden="true" />Queued<strong>{queued.length}</strong></li>
             <li><span className="dot paused" aria-hidden="true" />Paused<strong>{pausedCount}</strong></li>
+            <li><span className="dot completed" aria-hidden="true" />Completed<strong>{completedCount}</strong></li>
             <li><span className="dot stopped" aria-hidden="true" />Stopped<strong>{stoppedCount}</strong></li>
           </ul>
           <div className="queue-actions">
@@ -243,6 +249,11 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
             {stoppedCount > 0 && (
               <button type="button" className="button" onClick={() => setConfirm({ kind: 'clear', count: stoppedCount })}>
                 <Trash2 size={15} aria-hidden="true" /> Clear stopped
+              </button>
+            )}
+            {completedCount > 0 && (
+              <button type="button" className="button" onClick={() => setConfirm({ kind: 'clearCompleted', count: completedCount })}>
+                <Trash2 size={15} aria-hidden="true" /> Clear completed
               </button>
             )}
           </div>
@@ -272,19 +283,24 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
         {!jobs && !error && <p className="muted" role="status">Loading transfers...</p>}
         {jobs && shown.length === 0 && (
           <EmptyState icon={filter === 'paused' ? <PauseCircle size={22} /> : filter === 'stopped' ? <Ban size={22} /> : <Download size={22} />}
-            title={filter === 'all' ? 'No downloads yet' : filter === 'active' ? 'Nothing active' : filter === 'paused' ? 'Nothing paused' : 'Nothing stopped'}>
+            title={filter === 'all' ? 'No downloads yet' : filter === 'active' ? 'Nothing active' : filter === 'paused' ? 'Nothing paused' : filter === 'completed' ? 'Nothing completed' : 'Nothing stopped'}>
             <p>{
               term ? 'No transfers match this search.'
-              : filter === 'all' ? 'Start a download from a saved link in Batches.'
+              : filter === 'all' ? 'Start a download from a saved link in Batches or from your browser.'
               : filter === 'active' ? 'Queued and running transfers appear here.'
               : filter === 'paused' ? 'Paused transfers appear here.'
+              : filter === 'completed' ? 'Finished files appear here.'
               : 'Failed, canceled, and interrupted transfers appear here.'
             }</p>
           </EmptyState>
         )}
         {shown.length > 0 && (
           <ul className="transfer-group">
-            {shown.map((job) => <TransferRow key={job.id} job={job} handlers={handlers} />)}
+            {shown.map((job) => job.state === 'completed'
+              ? <CompletedRow key={job.id} job={job} menu={() => completedRows.menu(job)}
+                  onOpen={() => completedRows.openRow(job)} onAskOpen={() => completedRows.askOpen(job)}
+                  onReveal={() => completedRows.reveal(job)} />
+              : <TransferRow key={job.id} job={job} handlers={handlers} />)}
           </ul>
         )}
       </section>
@@ -320,6 +336,15 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
           <p>Remove {confirm.count === 1 ? '1 stopped transfer' : `${confirm.count} stopped transfers`} from the list? Downloaded files and saved links stay in place.</p>
         </Confirm>
       )}
+      {confirm?.kind === 'clearCompleted' && (
+        <Confirm title="Remove completed transfers?" action="Remove from list" danger
+          onClose={() => setConfirm(undefined)}
+          onConfirm={async () => { await transfers.remove(byState('completed').map((job) => job.id)); await refresh() }}>
+          <p>Remove {confirm.count === 1 ? '1 completed transfer' : `${confirm.count} completed transfers`} from the list?
+            Files stay on disk and their saved links become downloadable again.</p>
+        </Confirm>
+      )}
+      {completedRows.dialogs}
     </>
   )
 }

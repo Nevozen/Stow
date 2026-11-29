@@ -22,7 +22,7 @@ Everything stays on your machine: no account, no cloud sync, no telemetry.
 
 <div align="center">
   <img src="docs/screenshots/batch-light.png" width="49%" alt="A batch of saved links in grid view" />
-  <img src="docs/screenshots/completed-light.png" width="49%" alt="Completed downloads with open and show-in-folder actions" />
+  <img src="docs/screenshots/downloads-light.png" width="49%" alt="Downloads list with active and completed transfers" />
 </div>
 
 ## Features
@@ -72,7 +72,8 @@ Prefer to build it yourself? See [Development](#development).
    several links at once).
 2. Click the download icon on a link, or select links and choose
    **Download selected**.
-3. Watch progress in **Downloads**. Finished files appear in **Completed**.
+3. Watch progress in **Downloads**. Finished files stay there; use the
+   **Completed** filter to focus on them.
 4. In **Settings**, choose the download folder, how many downloads run at
    once, connections per download, and an optional speed limit.
 
