@@ -24,6 +24,8 @@ export interface Job {
   resumable: boolean
   speedBytes: number | null
   missing: boolean
+  /** Set while a running transfer winds down after Pause or Cancel. */
+  stopping: 'pausing' | 'canceling' | null
 }
 
 export interface Preview {

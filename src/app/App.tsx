@@ -31,14 +31,17 @@ export function App() {
     document.documentElement.dataset.theme = settings?.theme ?? 'system'
   }, [settings?.theme])
 
+  // Fast polling while transfers run; a slow idle poll still picks up jobs
+  // that start outside the UI, such as a browser handoff. A hidden window
+  // polls less and skips idle polls entirely.
   useEffect(() => {
-    if (!active) return
     let stopped = false
+    const interval = () => active ? (document.hidden ? 2000 : 500) : 3000
     async function tick() {
-      await refreshJobs()
-      if (!stopped) timer = globalThis.setTimeout(tick, 500)
+      if (active || !document.hidden) await refreshJobs()
+      if (!stopped) timer = globalThis.setTimeout(tick, interval())
     }
-    let timer = globalThis.setTimeout(tick, 500)
+    let timer = globalThis.setTimeout(tick, interval())
     return () => {
       stopped = true
       globalThis.clearTimeout(timer)
