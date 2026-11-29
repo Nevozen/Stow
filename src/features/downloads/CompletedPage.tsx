@@ -197,7 +197,6 @@ function CompletedRow({ job, menu, onOpen, onAskOpen, onReveal }: {
       <div className="transfer-description">
         <div className="transfer-title">
           <span className="truncate" title={name}>{name}</span>
-          {job.missing && <span className="chip state-failed">Missing</span>}
         </div>
         <p className="small muted truncate" title={job.filename ? `${job.label} - ${job.host}` : job.host}>
           {job.filename && job.filename !== job.label && <>{job.label} &middot; </>}{job.host}
@@ -208,6 +207,7 @@ function CompletedRow({ job, menu, onOpen, onAskOpen, onReveal }: {
           {job.missing ? 'File missing' : <>{formatBytes(job.downloadedBytes)}{job.finishedAt ? <> &middot; <time dateTime={job.finishedAt}>{formatDateTime(job.finishedAt)}</time></> : ''}</>}
         </p>
       </div>
+      {job.missing && <div className="transfer-badges"><span className="chip state-failed">Missing</span></div>}
       <div className="row-actions">
         {!job.missing && (
           <>

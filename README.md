@@ -1,203 +1,134 @@
-# Stow
+<div align="center">
+  <img src="src-tauri/icons/icon.png" width="112" alt="Stow app icon" />
+  <h1>Stow</h1>
+  <p><strong>Collect now. Download later.</strong></p>
+  <p>A local-first, batch-first download manager for Windows.</p>
+  <p>
+    <a href="https://github.com/Nevozen/Stow/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Nevozen/Stow/actions/workflows/ci.yml/badge.svg" /></a>
+    <img alt="Platform: Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-0078D4" />
+    <img alt="Built with Tauri 2" src="https://img.shields.io/badge/built%20with-Tauri%202-24C8DB" />
+  </p>
+</div>
 
-Stow is a Windows-first, local desktop workspace for collecting download links
-in batches and choosing what to download later. It opens directly to Batches.
+Stow keeps collecting links separate from downloading files. Save links into
+batches as you find them, label and sort them, and start only the downloads
+you want, when you want them. Saving a link never contacts the host and
+nothing downloads in the background on launch, which helps when your data,
+time, or storage is limited.
 
-## Current features
+Everything stays on your machine: no account, no cloud sync, no telemetry.
 
-- Create automatically numbered batches, then rename, search, or delete them.
-- Save HTTP/HTTPS links offline, including Google Drive and MediaFire share
-  pages. Add one link or review a newline-separated paste before saving. Single
-  duplicates require confirmation; bulk paste skips duplicates and invalid URLs.
-- Label, search, and reorder links. Switch between list and card views without
-  losing selection. Copy the original link or open it in your default browser.
-- See live transfers in Downloads and successful attempts in Completed. Pause
-  and resume transfers, pause or resume them all, filter by state, sort and
-  search the list, set a live global speed limit, watch per-transfer speed and
-  ETA, clear stopped attempts, and open the download folder. Open or reveal a
-  completed file explicitly, or double-click a row (program-type files still ask
-  first). A missing file does not erase history.
-- Speed transfers up with multiple connections per download (1–16, default 8)
-  when the server allows ranges; workers share the limit and steal work.
-  Reorder the queue with per-transfer High/Normal/Low priority — running
-  transfers are never preempted.
-- Rename a transfer at the Stow prompt or later from its menu; rename or move a
-  completed file on disk, or delete it to the Recycle Bin. Every row has a
-  right-click context menu with the same actions as its ⋯ menu.
-- Optionally hand off a Chrome, Edge, or Brave download to Stow after confirming
-  it on the website. Stow shows its own confirmation, progress, and batch
-  history, and can remember the session so the next attempt needs no browser.
-  Public Google Drive and MediaFire share links resolve directly.
-- Persist batches, links, order, transfer history, and settings in local SQLite.
-  The Batches overview shows as a list or a grid with optional cover thumbnails.
+## Screenshots
 
-Saving links does not contact the host or start any transfer. Use Download on
-one link, Download now from the add dialog, or confirm Download selected/all.
-Finished links stay in their batches. Stow keeps attempts separate from saved
-links and does not start any transfers on reopen.
+<div align="center">
+  <img src="docs/screenshots/batch-light.png" width="49%" alt="A batch of saved links in grid view" />
+  <img src="docs/screenshots/completed-light.png" width="49%" alt="Completed downloads with open and show-in-folder actions" />
+</div>
 
-Direct HTTP/HTTPS transfers use the Windows Downloads folder by default.
-Settings can choose another existing folder, a concurrency limit of 1–5
-(default: 2), up to 16 connections per download (default: 8), and a download
-speed limit (16 KiB/s to 1 GiB/s or unlimited) that applies to running
-transfers immediately and is shared across all of them.
-Changes to the folder apply to newly queued attempts. File names
-are sanitized and collisions get a new name. Pending transfers start
-highest-priority first, FIFO within a priority; priority changes never
-interrupt a running transfer.
+## Features
 
-When a fresh response reports a total of at least 2 MiB, advertises
-`Accept-Ranges: bytes`, carries a strong validator, and uses identity encoding,
-the transfer splits into as many segments as the connections setting allows,
-preallocates the partial file, and lets finished connections steal halves of
-the slowest remaining segment. A server that refuses extra connections simply
-gets fewer; the download continues on the connections that work. Resumed
-transfers reopen every unfinished segment with a checked Range request.
+- **Batches of links.** Auto-numbered batches you can rename, search, and give
+  a cover image. Show the overview as a list or a grid.
+- **Quick capture.** Add a single link or paste many at once. Stow catches
+  duplicates and invalid URLs before saving.
+- **Fast downloads.** Up to 16 connections per file when the server supports
+  byte ranges. Finished connections take over work from slower ones.
+- **Full queue control.** Pause, resume, and retry. Set High/Normal/Low
+  priority, run 1–5 downloads at a time, and set a global speed limit that
+  applies immediately.
+- **Live dashboard.** Current speed chart, a speed-limit gauge, queue counts,
+  and per-transfer speed and time remaining.
+- **File management.** Open, reveal, rename, move, or send finished files to
+  the Recycle Bin. Every row has a right-click menu.
+- **Share links.** Public Google Drive and MediaFire links resolve straight to
+  the file. No browser needed.
+- **Browser handoff (optional).** Confirm a download on a website in Chrome,
+  Edge, or Brave, and Stow downloads the file with its own engine. You can let
+  it remember the session, encrypted with Windows DPAPI, so the next attempt
+  doesn't need the browser.
+- **Light and dark themes** that can follow Windows.
 
-Known share pages and detected HTML responses are not saved as files. Public
-Google Drive and MediaFire share links are resolved in-app (confirmation forms
-and scrambled download buttons), so many public files download without a
-browser; anything the resolver cannot turn into a file still asks for the
-browser. The direct engine makes
-connections without system proxy settings and does not decode compressed HTTP
-responses.
+## Installation
 
-Any direct transfer can pause in the same session, including queued ones. When
-the server supplies a known length, byte ranges, and a validator (a strong ETag
-or a Last-Modified date), pause keeps the partial file and resume continues
-with a range request checked against it. Otherwise pause is still available:
-the partial is discarded and resume restarts from the beginning, with a warning
-before you confirm. If the server cannot confirm the same file on resume, retry
-starts over. When a server doesn't report a total, Stow shows bytes received
-without a percentage. Pause is in-session only: after Stow exits, retry the
-interrupted attempt instead. On close with work in progress, choose to
-stay or stop and exit. Stow cleans up its partial files on cancellation or normal
-exit. A hard process termination can leave `.stow-*.part` files in the
-destination. The next launch records interrupted attempts without touching those
-files or recontacting the host; retry is explicit.
+There are no prebuilt releases yet. Build the Windows installer from source:
 
-## Track a browser download
+```sh
+git clone https://github.com/Nevozen/Stow.git
+cd Stow
+npm ci
+npm run tauri build -- --ci
+```
 
-Browser handoff is optional and Windows-only. It needs this repo's unpacked
-companion; nothing is installed into your browser by Stow or its installer.
+The unsigned NSIS installer is written to
+`src-tauri/target/release/bundle/nsis/`. See [Development](#development) for
+the required toolchain. Windows x64 is the only tested target.
 
-1. Build the current app and keep it open. From PowerShell in the repo, register
-   the exact executable you are running. For a regular debug build:
+## Getting started
+
+1. **Batches → New batch** to create a batch, then **Add link** (or paste
+   several links at once).
+2. Click the download icon on a link, or select links and choose
+   **Download selected**.
+3. Watch progress in **Downloads**. Finished files appear in **Completed**.
+4. In **Settings**, choose the download folder, how many downloads run at
+   once, connections per download, and an optional speed limit.
+
+Downloads go to your Windows Downloads folder unless you choose another one.
+
+## Browser handoff
+
+Some sites only release a file after you sign in or confirm in a browser. The
+optional companion extension in [`browser-extension/`](browser-extension)
+hands those downloads to Stow:
+
+1. Register the Stow executable for your browser:
 
    ```powershell
-   npm run tauri build -- --debug --no-bundle --ci
-   .\scripts\Register-StowBrowser.ps1 -StowExe .\src-tauri\target\debug\stow.exe -Browser Brave
+   .\scripts\Register-StowBrowser.ps1 -StowExe <path-to-stow.exe> -Browser Chrome
    ```
 
-   Use `-Browser Chrome`, `-Browser Edge`, or `-Browser Brave` for the browser
-   you use. Without `-Browser`, the script registers Chrome and Edge only.
-   Registration is per Windows user; Brave uses the Chromium host lookup.
-   Run the script again if the executable moves.
-2. In `chrome://extensions`, `edge://extensions`, or `brave://extensions`, turn
-   on Developer mode, choose **Load unpacked**, and select this repo's
-   `browser-extension` folder. Use the configured browser and profile that
-   Windows opens by default.
-3. In Stow, use **Download now** on a saved URL that needs the browser, then
-   **Continue in browser**. You can also use **Download via browser** in the
-   link's actions after a browser-required attempt. In the browser, sign in
-   or confirm the download (for example **Tetap download** on Drive) if the site
-   asks. When the browser offers the matching file, choose **Download** in
-   Stow. With companion 0.2.0 or newer, Stow then takes over the transfer: the
-   companion sends the confirmed file's final URL, the cookies for that exact
-   URL, the browser's User-Agent, and the referrer page's origin to Stow on
-   this machine, and Stow's own engine downloads the file with full
-   pause/resume and speed-limit control. The browser download is cancelled
-   and erased. If the takeover check fails — the site still answers with a
-   page, an error status, or the connection can't be validated — Stow falls
-   back to tracking the browser transfer instead, and Pause/Resume then ask
-   the browser to pause and resume it. A finished file offers
-   **Add to history** instead. **Keep in browser** leaves it untracked.
+   Use `-Browser Edge` or `-Browser Brave` as needed.
+2. Open `chrome://extensions` (or `edge://` / `brave://`), turn on
+   **Developer mode**, choose **Load unpacked**, and select the
+   `browser-extension` folder.
+3. In Stow, choose **Download now → Continue in browser** on a link that needs
+   it, and confirm the download on the website.
 
-If the Stow dialog does not appear, open **Stow Browser Handoff** from the
-browser Extensions menu. Its toolbar popup shows whether Stow is connected,
-waiting for a download, handling a handoff, or unavailable. **Connected** does
-not mean Stow is waiting; choose **Continue in browser** before confirming the
-file. If another download-manager extension takes the download first, Stow has
-no browser transfer to track. When testing Stow, disable that extension in
-the same browser profile. Reload the unpacked Stow extension after updates.
+Stow doesn't install anything into your browser, import your history, or
+bypass a site's access controls. See [docs/browser-handoff.md](docs/browser-handoff.md)
+for the full setup, what data is shared and when, and how saved sessions work.
 
-Only the next matching HTTP(S) download is eligible, for three minutes after
-you choose **Continue in browser**. Stow does not import browsing history or
-bypass access controls, download warnings, or provider confirmations. On a
-takeover, the companion asks the browser only for the cookies of the exact
-confirmed file URL and sends them — with the User-Agent and the referrer
-origin — to Stow over the local native-messaging pipe. In memory they are
-never logged, never shown in the interface, and are dropped when the
-transfer ends or Stow closes. They are accepted only for the capture you
-just approved, and only the referrer's origin leaves the browser, never the
-full page address. Stow sends the saved Cookie only to the host it was
-captured from — the original share-page host never sees it, though the
-User-Agent and referrer still apply everywhere. A retry after a failure or
-a restart uses the saved link without those headers unless a session was
-saved (below), so a signed-in transfer may need the browser again. When Stow
-tracks a browser transfer instead, the browser remains the transfer engine
-and uses its own local download folder; its speed limit is the browser's.
-Browser bytes may start arriving before the companion can pause the
-transfer, and pause/resume is then forwarded to the browser. Stow can
-request cancellation. If the companion or Stow disconnects, check the
-browser's Downloads: an approved browser transfer may keep running, but
-Stow marks its own attempt interrupted and does not start it again.
+## Privacy and data
 
-The 0.2.0 companion adds the `cookies` permission and `<all_urls>` host
-access so it can read the confirmed URL's cookies and relay the final
-address; the earlier companion keeps working but only offers browser
-tracking. Reload the unpacked extension after pulling this change so the
-new permissions take effect.
+Your library (batches, links, transfer history, and settings) is stored in a
+local SQLite database at `%LOCALAPPDATA%\com.nevozen.stow\stow.sqlite3`. Saved
+links, including query strings, are stored unencrypted, so protect that folder
+like any file with private links. Saved browser sessions are encrypted with
+Windows DPAPI for your account. You can forget one session or all of them at
+any time.
 
-Without the companion, **Continue in browser** simply opens the page. An
-ordinary browser download, a private-window download, or a transfer that the
-browser cannot hand off remains outside Stow. To disable integration, remove
-the extension from your browser; the unprivileged native registration is
-only used by the companion.
+More detail on the transfer engine, pause/resume behavior, and storage is in
+[docs/how-it-works.md](docs/how-it-works.md).
 
-## Saved browser sessions
+## Development
 
-With **Remember browser sessions** on (the default), a successful takeover
-saves the confirmed file URL, that URL's cookies, the browser User-Agent, and
-the referrer for the link. The record is encrypted with Windows DPAPI for
-your Windows account before it reaches Stow's database, so it cannot be read
-by other accounts or machines. Links that have one show a small key icon in
-their batch.
+Prerequisites (Windows):
 
-The next time you start, retry, or redownload such a link, Stow asks the
-saved final URL first — no browser needed. If that URL answers with a page
-or a permission error, Stow tries the original link with the session's
-User-Agent and referrer; the saved Cookie itself only ever goes to the host
-it was captured from. If both fail, the link asks for the browser again and
-the stale session is deleted. A resolver handles public Google Drive and
-MediaFire share pages without any session at all.
-
-Forget a session from the link's ⋯ menu, or all of them from **Settings →
-Forget saved sessions**. Turning off Remember browser sessions deletes every
-saved session too.
-
-The connection check follows the interaction pattern in the
-[official Motrix extension](https://github.com/motrixapp/motrix-extension)
-(MIT) and [AB Download Manager's browser integration](https://github.com/amir1376/ab-download-manager-browser-integration)
-(Apache-2.0). Stow does not bundle their code, engines, or assets.
-
-## Develop on Windows
-
-- Node.js 24 and npm.
-- Stable Rust (1.90 or newer) for Windows MSVC, with `rustfmt` and `clippy`.
-- Visual Studio Build Tools with Desktop development with C++ and a recent
-  Windows SDK, and Microsoft Edge WebView2 Runtime. See
-  [Tauri's Windows prerequisites](https://v2.tauri.app/start/prerequisites/).
+- Node.js 24 and npm
+- Stable Rust 1.90 or newer (MSVC) with `rustfmt` and `clippy`
+- Visual Studio Build Tools (Desktop development with C++, a recent Windows
+  SDK) and the Microsoft Edge WebView2 Runtime. See
+  [Tauri's prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```sh
 npm ci
 npm run tauri dev
 ```
 
-`npm run dev` starts the frontend development server only. Stow needs its
-Tauri backend; use `npm run tauri dev` for the actual application.
+`npm run dev` starts only the frontend dev server. Stow needs its Tauri
+backend, so use `npm run tauri dev` to run the app.
 
-## Checks and builds
+### Checks
 
 ```sh
 npm run lint
@@ -207,32 +138,48 @@ npm run build
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --locked
-npm run tauri build -- --no-bundle --ci
 ```
 
-To smoke-test the native WebView2 app locally, run
-`npm run tauri build -- --debug --no-bundle --ci` followed by
-`npm run test:desktop`. The tests start and stop their own process, temporary
-library, and WebView2 profiles. They use local HTTP fixtures and exercise
-native messaging without installing anything in the browser. Run them in an
-interactive Windows desktop session. Set
-`STOW_CAPTURE_SCREENSHOTS=1` to capture test fixtures in `test-results/`.
-Set `STOW_TEST_EDGE` to the full path to `msedge.exe` or `STOW_TEST_BRAVE`
-to `brave.exe` to also run the corresponding browser test. Each uses a fresh
-profile, a temporary test-only native messaging registration, and a local
-attachment that requires a browser session and site confirmation. These tests
-check the companion popup and handoff without using your normal browser profile.
+Desktop smoke tests drive the real WebView2 app against local HTTP fixtures.
+Run them from an interactive Windows session:
 
-Run `npm run tauri build -- --ci` to build the unsigned Windows NSIS installer
-under `src-tauri/target/release/bundle/nsis/`. Windows CI runs the desktop smoke
-tests and builds the installer without publishing it. Windows x64 is the tested
-target; other platforms are not supported yet. No distribution license has been
-designated for Stow. Dependencies have their own licenses: Tauri and Reqwest
-offer Apache-2.0 or MIT, React and rusqlite use MIT, Lucide uses ISC, and SQLite
-is public domain.
+```sh
+npm run tauri build -- --debug --no-bundle --ci
+npm run test:desktop
+```
 
-The application ID is `com.nevozen.stow`. On Windows the library is
-`%LOCALAPPDATA%\com.nevozen.stow\stow.sqlite3`. It includes original URLs,
-including query strings, in unencrypted local storage. Protect the app data
-directory as you would any file containing private links. Preserve the app ID
-across upgrades so Stow can find the existing library.
+Set `STOW_CAPTURE_SCREENSHOTS=1` to save screenshots to `test-results/`. Set
+`STOW_TEST_EDGE` or `STOW_TEST_BRAVE` to the browser executable to also test
+the browser handoff in a throwaway profile. CI runs all of these on
+`windows-latest` and builds the installer without publishing it.
+
+### Tech stack
+
+- [Tauri 2](https://tauri.app/) with a Rust backend (Reqwest, rusqlite)
+- [React 19](https://react.dev/) + TypeScript, built with [Vite](https://vite.dev/)
+- [Lucide](https://lucide.dev/) icons
+- SQLite for local storage
+
+## Contributing
+
+Bug reports and suggestions are welcome in
+[GitHub Issues](https://github.com/Nevozen/Stow/issues). Before you open a pull
+request, run the checks above. Commits use
+[Conventional Commits](https://www.conventionalcommits.org/) with a capitalized
+subject, for example `fix(ui): Center status chips`.
+
+## Acknowledgements
+
+Stow's interaction design draws on [Motrix](https://github.com/agalwood/Motrix)
+and [AB Download Manager](https://github.com/amir1376/ab-download-manager).
+The browser connection check follows the patterns of the
+[Motrix extension](https://github.com/motrixapp/motrix-extension) (MIT) and
+[AB Download Manager's browser integration](https://github.com/amir1376/ab-download-manager-browser-integration)
+(Apache-2.0). Stow doesn't bundle any of their code, engines, or assets.
+
+## License
+
+No license has been chosen for Stow yet, so all rights are reserved by the
+author for now. Dependencies keep their own licenses: Tauri and Reqwest
+(Apache-2.0 or MIT), React and rusqlite (MIT), Lucide (ISC), and SQLite
+(public domain).
