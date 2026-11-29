@@ -40,32 +40,32 @@ pub fn apply_chrome_theme(window: &WebviewWindow, theme: Theme) {
     let _ = window.set_theme(native_theme);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_batches(state: State<'_, LibraryState>) -> Result<Vec<Batch>> {
     state.get()?.batches()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_batch(state: State<'_, LibraryState>) -> Result<Batch> {
     state.get()?.create_batch()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_batch(state: State<'_, LibraryState>, id: String, name: String) -> Result<Batch> {
     state.get()?.rename_batch(&id, &name)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_batch(state: State<'_, LibraryState>, id: String, confirmed: bool) -> Result<()> {
     state.get()?.delete_batch(&id, confirmed)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn batch_detail(state: State<'_, LibraryState>, id: String) -> Result<BatchDetail> {
     state.get()?.detail(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_link(
     state: State<'_, LibraryState>,
     batch_id: String,
@@ -78,22 +78,22 @@ pub fn add_link(
         .add_item(&batch_id, &url, &label, allow_duplicate)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_link(state: State<'_, LibraryState>, id: String, label: String) -> Result<Item> {
     state.get()?.rename_item(&id, &label)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_link(state: State<'_, LibraryState>, id: String) -> Result<()> {
     state.get()?.remove_item(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn move_link(state: State<'_, LibraryState>, id: String, direction: Direction) -> Result<()> {
     state.get()?.move_item(&id, direction)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn original_url(state: State<'_, LibraryState>, id: String) -> Result<String> {
     state.get()?.item_url(&id)
 }
@@ -105,7 +105,7 @@ pub fn open_link(state: State<'_, LibraryState>, id: String) -> Result<()> {
     tauri_plugin_opener::open_url(link.original, None::<&str>).map_err(|_| Fault::OPEN_BROWSER)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_settings(state: State<'_, LibraryState>) -> Result<Settings> {
     state.get()?.settings()
 }

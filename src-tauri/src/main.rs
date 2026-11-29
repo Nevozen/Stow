@@ -27,7 +27,25 @@ fn main() {
     #[cfg(all(windows, debug_assertions))]
     let context = desktop_test_context(context);
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Only one Stow may own the library: a second copy would mark the first
+    // one's running downloads as interrupted on startup. A second launch
+    // brings the running window forward instead. Desktop tests run isolated
+    // copies against their own temporary library.
+    #[cfg(debug_assertions)]
+    let isolated = std::env::var_os("STOW_TEST_DATA_DIR").is_some();
+    #[cfg(not(debug_assertions))]
+    let isolated = false;
+    if !isolated {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let library = commands::open_library(app);
