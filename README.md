@@ -60,17 +60,11 @@ The installer isn't code-signed yet, so SmartScreen may show "Windows protected
 your PC". Choose **More info**, then **Run anyway**. Each release lists SHA-256
 checksums in `SHA256SUMS.txt`.
 
-To build the installer yourself instead, see [Development](#development) for
-the toolchain, then run:
+Stow installs to `%LOCALAPPDATA%\Stow`. To remove it, use **Settings → Apps**
+in Windows. Your library stays in place unless you choose to delete the
+application data while uninstalling.
 
-```sh
-git clone https://github.com/Nevozen/Stow.git
-cd Stow
-npm ci
-npm run tauri build -- --ci
-```
-
-The installer is written to `src-tauri/target/release/bundle/nsis/`.
+Prefer to build it yourself? See [Development](#development).
 
 ## Getting started
 
@@ -88,20 +82,29 @@ Downloads go to your Windows Downloads folder unless you choose another one.
 
 Some sites only release a file after you sign in or confirm in a browser. The
 optional companion extension in [`browser-extension/`](browser-extension)
-hands those downloads to Stow:
+hands those downloads to Stow. It isn't in a browser store yet, so you set it
+up once by hand:
 
-1. Register the Stow executable for your browser:
+1. From the same release, download **Source code (zip)** and extract it to a
+   folder you'll keep, such as `Documents\Stow-companion`. Your browser loads
+   the extension from that folder.
+2. Open PowerShell in the extracted folder and register the installed app for
+   your browser:
 
    ```powershell
-   .\scripts\Register-StowBrowser.ps1 -StowExe <path-to-stow.exe> -Browser Chrome
+   powershell -ExecutionPolicy Bypass -File .\scripts\Register-StowBrowser.ps1 -StowExe "$env:LOCALAPPDATA\Stow\stow.exe" -Browser Chrome
    ```
 
-   Use `-Browser Edge` or `-Browser Brave` as needed.
-2. Open `chrome://extensions` (or `edge://` / `brave://`), turn on
+   Use `-Browser Edge` or `-Browser Brave` as needed; without `-Browser` it
+   registers Chrome and Edge. `-ExecutionPolicy Bypass` applies to this one
+   command only.
+3. Open `chrome://extensions` (or `edge://` / `brave://`), turn on
    **Developer mode**, choose **Load unpacked**, and select the
-   `browser-extension` folder.
-3. In Stow, choose **Download now → Continue in browser** on a link that needs
+   `browser-extension` folder inside the extracted folder.
+4. In Stow, choose **Download now → Continue in browser** on a link that needs
    it, and confirm the download on the website.
+
+Run step 2 again if you reinstall Stow somewhere else.
 
 Stow doesn't install anything into your browser, import your history, or
 bypass a site's access controls. See [docs/browser-handoff.md](docs/browser-handoff.md)
@@ -136,6 +139,17 @@ npm run tauri dev
 
 `npm run dev` starts only the frontend dev server. Stow needs its Tauri
 backend, so use `npm run tauri dev` to run the app.
+
+To build the installer locally:
+
+```sh
+git clone https://github.com/Nevozen/Stow.git
+cd Stow
+npm ci
+npm run tauri build -- --ci
+```
+
+The installer is written to `src-tauri/target/release/bundle/nsis/`.
 
 ### Checks
 
