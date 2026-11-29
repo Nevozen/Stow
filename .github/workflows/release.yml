@@ -54,7 +54,8 @@ jobs:
           $installer = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           if (-not $installer) { throw 'No installer was built.' }
           $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
-          "$hash  $($installer.Name)" | Set-Content -Encoding ascii SHA256SUMS.txt
+          # LF endings so `sha256sum -c` also works on Linux and macOS.
+          [IO.File]::WriteAllText("$PWD/SHA256SUMS.txt", "$hash  $($installer.Name)`n")
           $notes = @"
           ## Install
 
