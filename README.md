@@ -42,10 +42,10 @@ Everything stays on your machine: no account, no cloud sync, no telemetry.
   the Recycle Bin. Every row has a right-click menu.
 - **Share links.** Public Google Drive and MediaFire links resolve straight to
   the file. No browser needed.
-- **Browser handoff (optional).** Confirm a download on a website in Chrome,
-  Edge, or Brave, and Stow downloads the file with its own engine. You can let
-  it remember the session, encrypted with Windows DPAPI, so the next attempt
-  doesn't need the browser.
+- **Browser downloads (optional).** Catch downloads you start in Chrome,
+  Edge, or Brave: take them over in Stow, save them to a batch, or keep them in
+  the browser. For sites that need a sign-in or confirmation, Stow can use the
+  confirmed session and remember it encrypted with Windows DPAPI.
 - **Light and dark themes** that can follow Windows.
 
 ## Installation
@@ -82,7 +82,10 @@ Downloads go to your Windows Downloads folder unless you choose another one.
 
 Some sites only release a file after you sign in or confirm in a browser. The
 optional companion extension hands those downloads to Stow, which then
-downloads them with its own engine.
+downloads them with its own engine. It can also catch ordinary new downloads
+you start in the browser and offer **Download now**, **Add to batch**, or
+**Keep in browser**; turn catching off in Settings if you only want armed
+handoffs.
 
 Stow offers to set this up the first time you open it. You can also start it
 from **Settings → Browser downloads → Set up**:

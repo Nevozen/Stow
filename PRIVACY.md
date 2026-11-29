@@ -13,20 +13,24 @@ your computer.
 
 ## What the extension handles, and when
 
-The extension exists for one purpose: handing a download that you confirmed on
-a website over to the Stow app on the same computer.
+The extension exists for one purpose: offering downloads you start in your
+browser to the Stow app on the same computer, including downloads you confirmed
+on a website.
 
 - **For every new download**, the extension asks the local Stow app whether it
-  is waiting for one. This question contains no information about the
-  download.
-- **Only when Stow is waiting**, because you chose *Continue in browser* in
-  Stow within the last three minutes, the extension tells Stow the download's
-  site, file name, and size, so Stow can ask whether you want it.
-- **Only after you choose Download in Stow**, the extension gives Stow the
-  file's address, the cookies your browser holds for that exact address, your
-  browser's user agent, and the origin of the page that started the download.
-  Stow uses them to download the file itself. The browser's own copy is then
-  cancelled.
+  may offer it. This question contains no information about the download. If
+  Stow may offer it, the extension sends only the download's origin, file name,
+  and size so Stow can show the choice.
+- **Only after you choose Download now or Add to batch in Stow**, the extension
+  gives Stow the file's address, the cookies your browser holds for that exact
+  address, your browser's user agent, and the origin of the page that started
+  the download. Stow uses them to download the file itself or to save the link
+  for later. The browser's own copy is then cancelled.
+- **If you choose Keep in browser**, the extension resumes the browser download
+  untouched and sends nothing more.
+- You can turn this catching off in Stow Settings. With it off, only a download
+  matching *Continue in browser* (chosen in Stow within the last three minutes)
+  is offered.
 
 The extension doesn't read your browsing history or page contents, and it
 doesn't run on private (incognito) windows. All communication happens through
@@ -47,6 +51,7 @@ a file's host only when you start a download.
 
 ## Your choices
 
+- Turn **Catch browser downloads** off in Settings.
 - Remove the extension from your browser at any time.
 - Forget saved sessions in **Settings → Forget saved sessions**.
 - Uninstall Stow and choose to delete the application data to remove

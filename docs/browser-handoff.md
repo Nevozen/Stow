@@ -29,7 +29,7 @@ companion; nothing is installed into your browser by Stow or its installer.
    `browser-extension` folder: the one the setup dialog shows (installed with
    Stow), or this repo's for a development build. Use the configured browser and profile that
    Windows opens by default.
-3. In Stow, use **Download now** on a saved URL that needs the browser, then
+3. For a saved link that needs the browser, use **Download now** in Stow, then
    **Continue in browser**. You can also use **Download via browser** in the
    link's actions after a browser-required attempt. In the browser, sign in
    or confirm the download (for example **Tetap download** on Drive) if the site
@@ -49,7 +49,8 @@ If the Stow dialog does not appear, open **Stow Browser Handoff** from the
 browser Extensions menu. Its toolbar popup shows whether Stow is connected,
 waiting for a download, handling a handoff, or unavailable. **Connected** does
 not mean Stow is waiting; choose **Continue in browser** before confirming the
-file. If another download-manager extension takes the download first, Stow has
+file. When catching is off, choose **Continue in browser** before confirming
+the file. If another download-manager extension takes the download first, Stow has
 no browser transfer to track. When testing Stow, disable that extension in
 the same browser profile. Reload the unpacked Stow extension after updates.
 
@@ -81,11 +82,41 @@ address; the earlier companion keeps working but only offers browser
 tracking. Reload the unpacked extension after pulling this change so the
 new permissions take effect.
 
-Without the companion, **Continue in browser** simply opens the page. An
-ordinary browser download, a private-window download, or a transfer that the
-browser cannot hand off remains outside Stow. To disable integration, remove
-the extension from your browser; the unprivileged native registration is
-only used by the companion.
+Without the companion, **Continue in browser** simply opens the page. A
+private-window download or a transfer that the browser cannot hand off remains
+outside Stow. To disable integration, remove the extension from your browser;
+the unprivileged native registration is only used by the companion.
+
+## Catching browser downloads
+
+With **Catch browser downloads** on (the default), every new HTTP(S) download
+you start in the browser can be offered to Stow — not only the armed handoff
+above. Stow first receives only the download's origin, file name, and size,
+then asks **Download with Stow?** with three choices:
+
+- **Download now**: Stow validates the final file address and takes the
+  transfer over in its own engine, exactly like a handoff takeover. If that
+  validation fails, the browser keeps downloading and Stow tracks it. These
+  direct captures use a hidden Browser downloads inbox internally; it never
+  appears as a batch.
+- **Add to batch**: Stow saves the original pre-redirect link into a batch you
+  choose, or into a new batch whose name you can edit. No download job starts;
+  the browser copy is cancelled after the link is saved. If sessions are
+  remembered, the confirmed final address and headers are saved for that link.
+- **Keep in browser**: the companion resumes the browser download untouched
+  and Stow forgets the offer.
+
+The URL, cookies, User-Agent, and referrer are sent to Stow only after you
+choose **Download now** or **Add to batch**. Finished downloads, downloads the
+companion cannot control, incognito downloads, non-HTTP(S) addresses, and
+browser-flagged or HTML responses are left to the browser. Turn the feature
+off in **Settings → Browser handoff → Catch browser downloads**; saved-link
+**Continue in browser** handoffs still work when it is off.
+
+The extension also adds a **Download with Stow** context menu item for links,
+images, video, and audio. This is useful for PDFs and media that a site would
+otherwise open in the browser viewer: the menu starts them as a browser
+download, and the normal catch prompt takes over from there.
 
 ## Saved browser sessions
 
