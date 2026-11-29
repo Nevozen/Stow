@@ -546,7 +546,6 @@ async function browserHandoffFixture(name, registry, exe) {
   const payload = globalThis.Buffer.alloc(512 * 1024, 0x5a)
   let registered = false
   let requests = 0
-  let attachment
   let app
   let browser
   let page
@@ -577,8 +576,13 @@ async function browserHandoffFixture(name, registry, exe) {
       'Content-Disposition': `attachment; filename="${filename}"`,
       'Content-Length': payload.length,
     })
-    response.write(payload.subarray(0, 128 * 1024))
-    attachment = response
+    if (requests === 1) {
+      // The browser's own attempt stalls after a first chunk; Stow takes
+      // the confirmed URL over with the browser's cookie and cancels it.
+      response.write(payload.subarray(0, 128 * 1024))
+      return
+    }
+    response.end(payload)
   }).listen(0, '127.0.0.1')
   await once(server, 'listening')
   const site = `http://127.0.0.1:${server.address().port}/confirm`
@@ -660,20 +664,26 @@ async function browserHandoffFixture(name, registry, exe) {
     await textAppears(popup, '#state', 'Handoff in progress')
     await screenshot(app, `browser-handoff-${browserTag}`)
     await click(app, 'Download')
-    attachment.write(payload.subarray(128 * 1024, 384 * 1024))
-    await waitFor(() => app.evaluate('document.querySelector("progress")?.value > 0'), `real ${name} bytes in Stow`)
+    await waitFor(() => app.evaluate('!document.querySelector("dialog[open]")'), 'the Stow prompt to close')
+    await click(app, 'Completed')
+    await textAppears(app, '.transfer-row', filename)
       .catch(async (error) => {
         const browserState = await popup.evaluate(`chrome.downloads.search({}).then((items) => items.map(
           ({ state, paused, danger, bytesReceived, error }) => ({ state, paused, danger, bytesReceived, error })))`)
         throw new Error(`${error.message} (${name}: ${JSON.stringify(browserState)})`, { cause: error })
       })
-    attachment.end(payload.subarray(384 * 1024))
-    await click(app, 'Completed')
-    await textAppears(app, '.transfer-row', filename)
-    assert.deepEqual(await readFile(join(downloads, filename)), payload)
-    assert.equal(requests, 1)
-    await click(popup, 'Check again')
-    await textAppears(popup, '#state', 'Connected')
+    assert.deepEqual(await readFile(join(directory, 'library', 'downloads', filename)), payload)
+    assert.equal(requests, 2, 'one browser attempt, then one Stow takeover')
+    await waitFor(async () => !(await readdir(downloads)).includes(filename), `the cancelled ${name} copy to disappear`)
+    // The popup only refreshes on Check again, and the companion may still
+    // be wrapping up the handoff the first time.
+    await waitFor(async () => {
+      await click(popup, 'Check again')
+      await delay(300)
+      return popup.evaluate('document.querySelector("#state")?.textContent.includes("Connected")')
+    }, 'Connected').catch(async (error) => {
+      throw new Error(`${error.message} (popup: ${JSON.stringify(await popup.evaluate('document.body.innerText'))})`, { cause: error })
+    })
 
     await app.stop()
     await click(popup, 'Check again')
