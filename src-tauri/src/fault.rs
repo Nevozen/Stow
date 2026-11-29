@@ -119,6 +119,20 @@ impl Fault {
         "item_busy",
         "Cancel active transfers before removing these links.",
     );
+    pub const STARTUP: Self =
+        Self::new("startup", "Stow couldn't update the Windows startup entry.");
+    pub const UPDATE_CHECK: Self = Self::new(
+        "update_check",
+        "Stow couldn't check for updates. Check your connection and try again.",
+    );
+    pub const UPDATE_INSTALL: Self = Self::new(
+        "update_install",
+        "Stow couldn't download or verify this update. The app is unchanged; try again later.",
+    );
+    pub const UPDATE_NONE: Self = Self::new(
+        "update_none",
+        "There is no update ready to install. Check for updates first.",
+    );
 }
 
 impl From<rusqlite::Error> for Fault {

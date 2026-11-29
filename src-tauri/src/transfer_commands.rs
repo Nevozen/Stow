@@ -172,16 +172,8 @@ pub fn cancel_job(
 }
 
 #[tauri::command]
-pub async fn stop_and_exit(
-    app: AppHandle,
-    state: State<'_, TransferState>,
-    browser: State<'_, BrowserState>,
-) -> Result<()> {
-    if let Ok(browser) = &browser.0 {
-        browser.shutdown().await?;
-    }
-    let transfers = state.get()?.clone();
-    transfers.shutdown().await?;
+pub async fn stop_and_exit(app: AppHandle) -> Result<()> {
+    crate::lifecycle::shutdown(&app).await?;
     app.exit(0);
     Ok(())
 }

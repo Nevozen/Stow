@@ -12,6 +12,8 @@ export interface Settings {
   rememberSessions: boolean
   overviewLayout: Layout
   catchDownloads: boolean
+  startWithWindows: boolean
+  checkUpdates: boolean
 }
 
 export interface Batch {

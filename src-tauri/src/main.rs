@@ -6,16 +6,26 @@ mod commands;
 mod desktop_commands;
 mod fault;
 mod library;
+mod lifecycle;
 mod link;
+#[cfg(windows)]
+mod registry;
 mod resolvers;
 mod sessions;
+#[cfg(windows)]
+mod startup;
 mod thumbnails;
 mod transfer_commands;
 mod transfers;
+mod updates;
 
 use std::sync::Arc;
 
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{
+    Emitter, Manager, WindowEvent,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
 
 fn main() {
     #[cfg(windows)]
@@ -36,16 +46,16 @@ fn main() {
     #[cfg(not(debug_assertions))]
     let isolated = false;
     if !isolated {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if args.iter().any(|arg| arg == "--background") {
+                return;
             }
+            lifecycle::show_main_window(app);
         }));
     }
     builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let library = commands::open_library(app);
             if let (Ok(library), Some(window)) = (&library, app.get_webview_window("main"))
@@ -82,7 +92,36 @@ fn main() {
                 app.manage(desktop_commands::HandoffSetup(setup));
             }
             app.manage(transfer_commands::TransferState(transfers));
-            app.manage(commands::LibraryState(library));
+            app.manage(commands::LibraryState(library.clone()));
+
+            let mut show_after_update = false;
+            if let Ok(directory) = commands::library_directory(app) {
+                #[cfg(windows)]
+                {
+                    #[cfg(debug_assertions)]
+                    let startup = startup_state(&directory);
+                    #[cfg(not(debug_assertions))]
+                    let startup = startup_state();
+                    if let (Ok(library), Some(startup)) = (&library, &startup.0)
+                        && let Ok(settings) = library.settings()
+                    {
+                        let _ = startup.sync(settings.start_with_windows);
+                    }
+                    app.manage(startup);
+                }
+
+                let marker = directory.join("show-on-next-launch");
+                show_after_update = marker.exists();
+                if show_after_update {
+                    let _ = std::fs::remove_file(marker);
+                }
+            }
+            let background = std::env::args().any(|arg| arg == "--background");
+            if !background || show_after_update {
+                lifecycle::show_main_window(app.handle());
+            }
+            updates::spawn_auto_checks(app.handle());
+            build_tray(app)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -120,6 +159,10 @@ fn main() {
             desktop_commands::update_connections,
             desktop_commands::update_remember_sessions,
             desktop_commands::update_catch_downloads,
+            #[cfg(windows)]
+            desktop_commands::update_start_with_windows,
+            desktop_commands::update_check_updates,
+            desktop_commands::quit_app,
             desktop_commands::next_batch_name,
             desktop_commands::forget_sessions,
             desktop_commands::move_job_file,
@@ -141,24 +184,74 @@ fn main() {
             desktop_commands::reveal_extension_folder,
             browser::continue_browser_download,
             browser::decide_browser_download,
+            updates::check_for_updates,
+            updates::install_update,
         ])
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event
-                && (window
-                    .try_state::<transfer_commands::TransferState>()
-                    .is_some_and(|state| state.get().is_ok_and(|transfers| transfers.has_work()))
-                    || window
-                        .try_state::<browser::BrowserState>()
-                        .is_some_and(|state| {
-                            state.0.as_ref().is_ok_and(|browser| browser.has_work())
-                        }))
-            {
+            if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.emit("stow-close-requested", ());
+                let _ = window.hide();
             }
         })
         .run(context)
         .expect("could not start Stow");
+}
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "tray-open", "Open Stow", true, None::<&str>)?;
+    let check = MenuItem::with_id(app, "tray-updates", updates::CHECK_TEXT, true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "tray-quit", "Quit Stow", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &check, &separator, &quit])?;
+    app.manage(updates::UpdateState::new(check.clone()));
+    TrayIconBuilder::new()
+        .icon(app.default_window_icon().unwrap().clone())
+        .tooltip("Stow")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "tray-open" => lifecycle::show_main_window(app),
+            "tray-updates" => {
+                lifecycle::show_main_window(app);
+                let _ = app.emit_to("main", "stow-check-updates", ());
+            }
+            "tray-quit" => lifecycle::request_quit(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                lifecycle::show_main_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+#[cfg(all(windows, debug_assertions))]
+fn startup_state(directory: &std::path::Path) -> startup::StartupState {
+    let exe = std::env::current_exe().unwrap_or_default();
+    if std::env::var_os("STOW_TEST_DATA_DIR").is_none() {
+        return startup::StartupState(None);
+    }
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    directory.hash(&mut hash);
+    startup::StartupState(Some(startup::Startup::isolated(
+        format!(r"Software\StowTests\{:016x}\", hash.finish()),
+        exe,
+    )))
+}
+
+#[cfg(all(windows, not(debug_assertions)))]
+fn startup_state() -> startup::StartupState {
+    startup::StartupState(Some(startup::Startup::new(
+        std::env::current_exe().unwrap_or_default(),
+    )))
 }
 
 #[cfg(windows)]

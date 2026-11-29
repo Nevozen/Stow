@@ -63,10 +63,10 @@ async function connectDevTools(url) {
   return { send, evaluate, disconnect: () => socket.close() }
 }
 
-async function startDesktop(directory, env = {}) {
+async function startDesktop(directory, env = {}, args = []) {
   const port = await availablePort()
   const profile = await mkdtemp(join(directory, 'webview-'))
-  const app = spawn(process.env.STOW_TEST_EXE ?? 'src-tauri/target/debug/stow.exe', [], {
+  const app = spawn(process.env.STOW_TEST_EXE ?? 'src-tauri/target/debug/stow.exe', args, {
     env: {
       ...process.env,
       ...env,
@@ -118,6 +118,18 @@ async function startDesktop(directory, env = {}) {
       stop,
       requestClose: () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
         `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`], { timeout: 5000 }),
+      requestQuit: () => devTools.evaluate('window.__TAURI_INTERNALS__.invoke("quit_app")').catch(() => undefined),
+      running: () => app.exitCode === null && app.signalCode === null,
+      windowVisible: () => {
+        const script = `Add-Type -Name User32Window -Namespace Win32 -MemberDefinition '[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; } [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr hWnd, out RECT rect); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr hWnd);'; ` +
+          `$h = (Get-Process -Id ${app.pid} -ErrorAction SilentlyContinue).MainWindowHandle; ` +
+          `$type = [Win32.User32Window].GetNestedType("RECT"); $rect = [Activator]::CreateInstance($type); ` +
+          `[void][Win32.User32Window]::GetWindowRect($h, [ref]$rect); ` +
+          `[Win32.User32Window]::IsWindowVisible($h) -and ($rect.Right - $rect.Left) -gt 100 -and ($rect.Bottom - $rect.Top) -gt 100`
+        return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+          timeout: 5000, encoding: 'utf8',
+        }).trim() === 'True'
+      },
       waitForExit: async () => {
         await waitFor(() => app.exitCode !== null || app.signalCode !== null, 'Stow to exit')
         assert.equal(app.exitCode, 0)
@@ -151,6 +163,38 @@ async function clickSegment(app, label) {
     control.click()
     return true
   })()`), label)
+}
+
+async function clickDialogButton(app, label) {
+  await waitFor(() => app.evaluate(`(() => {
+    const control = [...document.querySelectorAll('dialog[open] button')].find(
+      (node) => node.checkVisibility() && !node.disabled && node.textContent.trim() === ${JSON.stringify(label)}
+    )
+    if (!control) return false
+    control.click()
+    return true
+  })()`), label)
+}
+
+function stowTestRegistryKeys() {
+  try {
+    return execFileSync('reg.exe', ['query', 'HKCU\\Software\\StowTests'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).split(/\r?\n/).map((line) => line.trim().split('\\').pop()).filter((line) => /^[0-9a-f]{8,16}$/.test(line))
+  } catch {
+    return []
+  }
+}
+
+function startupRegistryValue(key) {
+  try {
+    const output = execFileSync('reg.exe', ['query', `HKCU\\Software\\StowTests\\${key}\\Run`, '/v', 'Stow'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    return output.match(/^\s*Stow\s+REG_SZ\s+(.+)$/m)?.[1].trim() ?? null
+  } catch {
+    return null
+  }
 }
 
 async function fill(app, selector, value) {
@@ -322,7 +366,7 @@ test('Windows library saves and reopens links, order, selection layout and appea
     await click(app, 'Settings')
     await selectOption(app, '#theme', 'dark')
     await waitFor(() => app.evaluate('document.documentElement.dataset.theme === "dark"'), 'dark theme')
-    app.requestClose()
+    await app.requestQuit()
     await app.waitForExit()
     await app.stop()
 
@@ -342,6 +386,106 @@ test('Windows library saves and reopens links, order, selection layout and appea
     assert.equal(connections, 0)
   } finally {
     await app?.stop()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
+  }
+})
+
+
+test('background launch stays hidden and Start with Windows follows the isolated registry', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'stow-startup-'))
+  const before = stowTestRegistryKeys()
+  let app
+  let registryKey
+  try {
+    app = await startDesktop(directory, {}, ['--background'])
+    await textAppears(app, 'h2', 'No batches yet')
+    await delay(500)
+    assert.equal(app.running(), true)
+    assert.equal(app.windowVisible(), false)
+
+    registryKey = await waitFor(async () => {
+      const keys = stowTestRegistryKeys()
+      return keys.find((key) => !before.includes(key))
+    }, 'the isolated startup registry key')
+    const command = await waitFor(() => startupRegistryValue(registryKey), 'the startup command')
+    assert.match(command, /stow\.exe" --background$/i)
+
+    await click(app, 'Settings')
+    await screenshot(app, 'settings-startup')
+    await click(app, 'Start with Windows')
+    await waitFor(() => startupRegistryValue(registryKey) === null, 'the startup command to be removed')
+
+    // Isolated desktop builds intentionally disable single-instance.
+    await app.requestQuit()
+    await app.waitForExit()
+  } finally {
+    await app?.stop()
+    if (registryKey) {
+      try { execFileSync('reg.exe', ['delete', ['HKCU', 'Software', 'StowTests', registryKey].join(String.fromCharCode(92)), '/f'], { stdio: 'ignore' }) } catch { void 0 }
+    }
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
+  }
+})
+
+test('update checks report current and available versions without installing a bad update', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'stow-updates-'))
+  let version = '0.0.1'
+  const installer = globalThis.Buffer.alloc(256, 23)
+  let origin
+  const server = httpServer((request, response) => {
+    if (request.url === '/latest.json') {
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({
+        version,
+        notes: 'Fixture release notes',
+        pub_date: '2026-11-29T00:00:00Z',
+        platforms: {
+          'windows-x86_64': {
+            url: `${origin}/setup.exe`,
+            signature: globalThis.Buffer.from('not a valid minisign signature').toString('base64'),
+          },
+        },
+      }))
+      return
+    }
+    if (request.url === '/setup.exe') {
+      response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': installer.length })
+      response.end(installer)
+      return
+    }
+    response.writeHead(404).end()
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  origin = `http://127.0.0.1:${server.address().port}`
+  let app
+  try {
+    app = await startDesktop(directory, { STOW_TEST_UPDATE_URL: `${origin}/latest.json` })
+    await click(app, 'Settings')
+    await click(app, 'Check for updates')
+    await textAppears(app, 'dialog[open]', "You're up to date")
+    await clickDialogButton(app, 'Close')
+
+    version = '99.0.0'
+    await click(app, 'Check for updates')
+    await textAppears(app, 'dialog[open]', 'Stow 99.0.0 is available')
+    await screenshot(app, 'update-available')
+    await clickDialogButton(app, 'Update now')
+    await textAppears(app, 'dialog[open] .error', "Stow couldn't download or verify this update")
+    await clickDialogButton(app, 'Try again')
+    await textAppears(app, 'dialog[open]', 'Stow 99.0.0 is available')
+    await waitFor(() => app.evaluate(`(() => {
+      const button = [...document.querySelectorAll('dialog[open] button')].find((node) => node.textContent.trim() === 'Not now')
+      return !!button?.checkVisibility()
+    })()`), 'the available update actions')
+    assert.equal(app.running(), true)
+    assert.equal(typeof await app.evaluate('window.__TAURI_INTERNALS__.invoke("get_settings")'), 'object')
+    await clickDialogButton(app, 'Not now')
+    await app.requestQuit()
+    await app.waitForExit()
+  } finally {
+    await app?.stop()
+    server.closeAllConnections()
     await new Promise((resolve) => server.close(resolve))
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
   }
@@ -426,7 +570,7 @@ test('browser handoff asks in Stow, tracks real bytes, and keeps the file in its
     const [batch] = await invoke('list_batches')
     assert.equal(batch.completedCount, 1)
 
-    app.requestClose()
+    await app.requestQuit()
     await app.waitForExit()
     app = await startDesktop(directory)
     await click(app, 'Downloads')
@@ -1166,7 +1310,11 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     assert.equal(retryable.unknownCount, 0)
     const stopping = await job(interrupted.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
     app.requestClose()
-    await textAppears(app, 'dialog[open] h2', 'Stop downloads and exit?')
+    await delay(500)
+    assert.equal(app.running(), true)
+    assert.equal(app.windowVisible(), false)
+    await app.requestQuit()
+    await textAppears(app, 'dialog[open] h2', 'Stop downloads and quit?')
     await click(app, 'Keep Stow open')
     await job(interrupted.id, (entry) => entry.state === 'downloading')
     await click(app, 'Downloads')
@@ -1177,8 +1325,8 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     })()`)
     await job(interrupted.id, (entry) => entry.state === 'paused')
     await click(app, 'Batches')
-    app.requestClose()
-    await click(app, 'Stop and exit', true)
+    await app.requestQuit()
+    await click(app, 'Stop and quit', true)
     await app.waitForExit()
     assert.ok((await readdir(dest)).every((name) => !name.endsWith('.part')))
     const count = requests.length

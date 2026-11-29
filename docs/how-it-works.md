@@ -53,11 +53,36 @@ the partial is discarded and resume restarts from the beginning, with a warning
 before you confirm. If the server cannot confirm the same file on resume, retry
 starts over. When a server doesn't report a total, Stow shows bytes received
 without a percentage. Pause is in-session only: after Stow exits, retry the
-interrupted attempt instead. On close with work in progress, choose to
-stay or stop and exit. Stow cleans up its partial files on cancellation or normal
+interrupted attempt instead. Closing the window hides Stow in the notification
+area; quitting from the tray with work in progress asks whether to keep Stow
+open or stop and quit. Stow cleans up its partial files on cancellation or normal
 exit. A hard process termination can leave `.stow-*.part` files in the
 destination. The next launch records interrupted attempts without touching those
 files or recontacting the host; retry is explicit.
+
+## Windows integration
+
+Closing Stow's window never quits the app: the window hides and Stow keeps
+running from the notification area (the tray, often behind the ^ overflow). The
+minimize button remains a normal taskbar minimize. To quit, right-click the
+Stow tray icon and choose **Quit Stow**. If transfers are still active, Stow
+shows the window and asks before stopping them.
+
+**Start with Windows** is on by default. At sign-in Windows launches Stow with
+`--background`, which keeps it in the tray instead of opening its window. The
+setting writes the current executable to Stow's per-user Run registry entry,
+refreshes it on every launch, and removes it when turned off or when Stow is
+uninstalled. Launching Stow normally still opens its window, and opening a
+second copy focuses the running one.
+
+Stow checks GitHub releases for updates. If automatic checks are on, the first
+silent check runs shortly after launch and then about once a day; **Check for
+updates** in Settings or the tray checks immediately. When you choose
+**Update now**, the downloaded installer is verified against the release
+signature before installation, and automatic checks never install anything by
+themselves. Installing an update stops active transfers, closes Stow, and
+relaunches it after the installer finishes; interrupted downloads can be
+retried afterwards.
 
 ## Local data
 

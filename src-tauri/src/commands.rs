@@ -1,6 +1,6 @@
 use std::{fs, sync::Arc};
 
-use tauri::{Manager, State, WebviewWindow};
+use tauri::{State, WebviewWindow};
 
 use crate::{
     fault::{Fault, Result},
@@ -22,7 +22,9 @@ pub fn open_library(app: &tauri::App) -> Result<Arc<Library>> {
     Library::open_exclusive(&directory.join("stow.sqlite3")).map(Arc::new)
 }
 
-pub fn library_directory(app: &tauri::App) -> Result<std::path::PathBuf> {
+pub fn library_directory<R: tauri::Runtime, M: tauri::Manager<R>>(
+    app: &M,
+) -> Result<std::path::PathBuf> {
     #[cfg(debug_assertions)]
     if let Some(path) = std::env::var_os("STOW_TEST_DATA_DIR") {
         return Ok(path.into());

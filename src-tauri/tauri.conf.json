@@ -17,7 +17,8 @@
         "width": 1120,
         "height": 720,
         "minWidth": 740,
-        "minHeight": 500
+        "minHeight": 500,
+        "visible": false
       }
     ],
     "security": {
@@ -34,6 +35,22 @@
     "icon": ["icons/icon.ico", "icons/icon.png"],
     "resources": {
       "../browser-extension/": "browser-extension/"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0NjgxOEU3QUJENTkwNzEKUldSeGtOV3I1eGhvcENDYStWUWovYmY5YXcyTExVR1hHZlp6dnB2MjNDUzV4NENqRXF5QURVTXoK",
+      "endpoints": [
+        "https://github.com/Nevozen/Stow/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

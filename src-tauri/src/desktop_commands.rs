@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use tauri::{State, WebviewWindow};
+use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
@@ -113,6 +113,29 @@ pub fn update_remember_sessions(state: State<'_, LibraryState>, value: bool) -> 
 #[tauri::command(async)]
 pub fn update_catch_downloads(state: State<'_, LibraryState>, value: bool) -> Result<Settings> {
     state.get()?.update_catch_downloads(value)
+}
+
+#[cfg(windows)]
+#[tauri::command(async)]
+pub fn update_start_with_windows(
+    state: State<'_, LibraryState>,
+    startup: State<'_, crate::startup::StartupState>,
+    value: bool,
+) -> Result<Settings> {
+    if let Some(startup) = &startup.0 {
+        startup.sync(value)?;
+    }
+    state.get()?.update_start_with_windows(value)
+}
+
+#[tauri::command(async)]
+pub fn update_check_updates(state: State<'_, LibraryState>, value: bool) -> Result<Settings> {
+    state.get()?.update_check_updates(value)
+}
+
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    crate::lifecycle::request_quit(&app);
 }
 
 #[tauri::command(async)]

@@ -45,7 +45,24 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: cargo +stable test --manifest-path src-tauri/Cargo.toml --locked
-      - run: npm run tauri build -- --ci
+      - name: Check updater signing secrets
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw 'The TAURI_SIGNING_PRIVATE_KEY repository secret is missing.'
+          }
+          if ([string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD)) {
+            throw 'The TAURI_SIGNING_PRIVATE_KEY_PASSWORD repository secret is missing.'
+          }
+      - name: Build the installer and updater artifacts
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build -- --ci --config '{"bundle":{"createUpdaterArtifacts":true}}'
       - name: Publish the release
         shell: pwsh
         env:
@@ -53,9 +70,30 @@ jobs:
         run: |
           $installer = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           if (-not $installer) { throw 'No installer was built.' }
+          $signatureFile = "$($installer.FullName).sig"
+          if (-not (Test-Path $signatureFile)) { throw "No updater signature was built for $($installer.Name)." }
+          # Tauri writes the signature file already base64-encoded in the exact
+          # shape the updater expects in the release manifest.
+          $signature = (Get-Content $signatureFile -Raw).Trim()
           $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
           # LF endings so `sha256sum -c` also works on Linux and macOS.
           [IO.File]::WriteAllText("$PWD/SHA256SUMS.txt", "$hash  $($installer.Name)`n")
+          $latest = [ordered]@{
+            version = $env:TAG.TrimStart('v')
+            notes = "See https://github.com/Nevozen/Stow/releases/tag/$env:TAG"
+            pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            platforms = [ordered]@{
+              'windows-x86_64' = [ordered]@{
+                signature = $signature
+                url = "https://github.com/Nevozen/Stow/releases/download/$env:TAG/$($installer.Name)"
+              }
+            }
+          }
+          [IO.File]::WriteAllText(
+            "$PWD/latest.json",
+            ($latest | ConvertTo-Json -Depth 5 -Compress),
+            [System.Text.UTF8Encoding]::new($false)
+          )
           $notes = @"
           ## Install
 
@@ -67,7 +105,7 @@ jobs:
           (Get-FileHash .\$($installer.Name) -Algorithm SHA256).Hash
           ``````
 
-          Requires Windows 10 or 11 (x64). The installer adds the Microsoft Edge WebView2 Runtime if it's missing.
+          Requires Windows 10 or 11 (x64). The installer adds the Microsoft Edge WebView2 Runtime if it's missing. Stow 0.1.4 and newer can update itself from **Settings → Check for updates**.
           "@
-          gh release create $env:TAG $installer.FullName SHA256SUMS.txt `
+          gh release create $env:TAG $installer.FullName $signatureFile SHA256SUMS.txt latest.json `
             --verify-tag --latest --title "Stow $env:TAG" --notes $notes --generate-notes

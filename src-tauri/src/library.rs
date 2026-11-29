@@ -14,7 +14,7 @@ use crate::{
     link::{Link, name},
 };
 
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const BATCH_COLUMNS: &str = "b.id, b.name, b.updated_at, b.thumbnail, \
     (SELECT count(*) FROM items i WHERE i.batch_id = b.id),
@@ -97,6 +97,8 @@ pub struct Settings {
     pub remember_sessions: bool,
     pub overview_layout: Layout,
     pub catch_downloads: bool,
+    pub start_with_windows: bool,
+    pub check_updates: bool,
 }
 
 pub struct Library {
@@ -166,6 +168,10 @@ impl Library {
         if version < 6 {
             tx.execute_batch(include_str!("../migrations/006-catch.sql"))?;
             tx.pragma_update(None, "user_version", 6)?;
+        }
+        if version < 7 {
+            tx.execute_batch(include_str!("../migrations/007-app.sql"))?;
+            tx.pragma_update(None, "user_version", 7)?;
         }
         tx.commit()?;
         Ok(Self {
@@ -441,6 +447,26 @@ impl Library {
         })
     }
 
+    pub fn update_start_with_windows(&self, value: bool) -> Result<Settings> {
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE settings SET start_with_windows = ?1 WHERE singleton = 1",
+                [value],
+            )?;
+            settings(tx)
+        })
+    }
+
+    pub fn update_check_updates(&self, value: bool) -> Result<Settings> {
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE settings SET check_updates = ?1 WHERE singleton = 1",
+                [value],
+            )?;
+            settings(tx)
+        })
+    }
+
     pub fn update_remember_sessions(&self, value: bool) -> Result<Settings> {
         self.write(|tx| {
             tx.execute(
@@ -650,7 +676,7 @@ fn touch(conn: &Connection, batch_id: &str) -> Result<()> {
 fn settings(conn: &Connection) -> Result<Settings> {
     Ok(conn.query_row(
         "SELECT theme, layout, download_directory, concurrency, speed_limit, connections,
-            remember_sessions, overview_layout, catch_downloads FROM settings WHERE singleton = 1",
+            remember_sessions, overview_layout, catch_downloads, start_with_windows, check_updates FROM settings WHERE singleton = 1",
         [],
         |row| {
             Ok(Settings {
@@ -663,6 +689,8 @@ fn settings(conn: &Connection) -> Result<Settings> {
                 remember_sessions: row.get(6)?,
                 overview_layout: row.get(7)?,
                 catch_downloads: row.get(8)?,
+                start_with_windows: row.get(9)?,
+                check_updates: row.get(10)?,
             })
         },
     )?)
@@ -742,6 +770,8 @@ mod tests {
                 remember_sessions: true,
                 overview_layout: Layout::Grid,
                 catch_downloads: true,
+                start_with_windows: true,
+                check_updates: true,
             }
         );
         assert_eq!(
@@ -817,6 +847,8 @@ mod tests {
                 remember_sessions: true,
                 overview_layout: Layout::List,
                 catch_downloads: true,
+                start_with_windows: true,
+                check_updates: true,
             }
         );
         assert_eq!(library.create_batch().unwrap().name, "Batch 4");
@@ -889,7 +921,24 @@ mod tests {
         drop(conn);
 
         let library = Library::open(&path).unwrap();
-        assert!(library.settings().unwrap().catch_downloads);
+        let settings = library.settings().unwrap();
+        assert!(settings.catch_downloads);
+        assert!(settings.start_with_windows);
+        assert!(settings.check_updates);
+        assert!(
+            !library
+                .update_start_with_windows(false)
+                .unwrap()
+                .start_with_windows
+        );
+        assert!(!library.update_check_updates(false).unwrap().check_updates);
+        assert!(
+            library
+                .update_start_with_windows(true)
+                .unwrap()
+                .start_with_windows
+        );
+        assert!(library.update_check_updates(true).unwrap().check_updates);
         let hidden: i64 = library
             .lock()
             .unwrap()

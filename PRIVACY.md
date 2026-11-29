@@ -7,9 +7,17 @@ extension for Chrome, Microsoft Edge, and Brave. Both are made by Nevozen.
 
 ## Summary
 
-Stow and its extension don't send any data to Nevozen or to any other server.
-There is no account, analytics, advertising, or telemetry. Everything stays on
-your computer.
+Stow and its extension don't send any data to Nevozen. There is no account,
+analytics, advertising, or telemetry. Everything in your library stays on your
+computer.
+
+One exception is software updates: Stow contacts github.com to check for and
+download new releases. It does this automatically about once a day unless you
+turn off **Check for updates automatically**, and whenever you choose **Check
+for updates**. These requests carry only the normal information needed for an
+HTTPS download, such as your IP address and the updater client’s user
+agent/version header. GitHub processes these requests under its own privacy
+policy.
 
 ## What the extension handles, and when
 
@@ -52,6 +60,7 @@ a file's host only when you start a download.
 ## Your choices
 
 - Turn **Catch browser downloads** off in Settings.
+- Turn **Check for updates automatically** off in Settings.
 - Remove the extension from your browser at any time.
 - Forget saved sessions in **Settings → Forget saved sessions**.
 - Uninstall Stow and choose to delete the application data to remove
