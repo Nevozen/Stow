@@ -11,6 +11,7 @@ export interface Settings {
   connections: number
   rememberSessions: boolean
   overviewLayout: Layout
+  catchDownloads: boolean
 }
 
 export interface Batch {

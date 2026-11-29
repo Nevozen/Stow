@@ -31,7 +31,7 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-use super::{Browser, Reply, Request};
+use super::{Browser, Event, Reply, Request};
 use crate::fault::{Fault, Result};
 
 /// Extension origins allowed to start the native host: the unpacked
@@ -94,6 +94,7 @@ fn relay() -> io::Result<()> {
                 | b"\"ready\""
                 | b"\"watching\""
                 | b"\"busy\""
+                | b"\"catching\""
                 | b"\"release\""
         ) {
             break;
@@ -158,7 +159,7 @@ pub fn start(app: &AppHandle, bridge: Arc<Browser>) -> Result<Arc<Browser>> {
     let app = app.clone();
     handle.spawn(async move {
         let mut incoming = first;
-        let connections = Arc::new(Semaphore::new(6));
+        let connections = Arc::new(Semaphore::new(16));
         while incoming.connect().await.is_ok() {
             let Ok(next) = server(&name, false) else {
                 break;
@@ -206,7 +207,7 @@ async fn accept(
     bridge.mark_seen();
     match request {
         Request::Status => return respond(&mut pipe, bridge.status()).await,
-        Request::Probe if bridge.armed() => {}
+        Request::Probe if bridge.probe() => {}
         _ => return respond(&mut pipe, Reply::Leave).await,
     }
     respond(&mut pipe, Reply::Match).await?;
@@ -231,14 +232,20 @@ async fn conversation(
     respond(pipe, Reply::Hold).await?;
     loop {
         let request = receive(pipe).await?;
-        let (reply, prompt) = bridge.message(id, request).unwrap_or((Reply::Leave, None));
-        if let Some(prompt) = prompt {
-            let _ = app.emit_to("main", "stow-browser-prompt", prompt);
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-                let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+        let (reply, event) = bridge.message(id, request).unwrap_or((Reply::Leave, None));
+        match event {
+            Some(Event::Prompt(prompt)) => {
+                let _ = app.emit_to("main", "stow-browser-prompt", prompt);
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                    let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+                }
             }
+            Some(Event::Saved(saved)) => {
+                let _ = app.emit_to("main", "stow-browser-saved", saved);
+            }
+            None => {}
         }
         respond(pipe, reply).await?;
         if matches!(reply, Reply::Leave | Reply::Done | Reply::Release) {

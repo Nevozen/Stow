@@ -250,13 +250,20 @@ impl Library {
         }
         let placeholders = vec!["?"; ids.len()].join(",");
         self.write(|tx| {
-            Ok(tx.execute(
+            let removed = tx.execute(
                 &format!(
                     "DELETE FROM download_jobs WHERE id IN ({placeholders})
                      AND state NOT IN ({ACTIVE})"
                 ),
                 rusqlite::params_from_iter(ids),
-            )? as u32)
+            )? as u32;
+            tx.execute(
+                "DELETE FROM items
+                 WHERE batch_id IN (SELECT id FROM batches WHERE hidden = 1)
+                   AND NOT EXISTS(SELECT 1 FROM download_jobs WHERE item_id = items.id)",
+                [],
+            )?;
+            Ok(removed)
         })
     }
 

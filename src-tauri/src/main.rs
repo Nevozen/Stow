@@ -119,6 +119,8 @@ fn main() {
             desktop_commands::update_speed_limit,
             desktop_commands::update_connections,
             desktop_commands::update_remember_sessions,
+            desktop_commands::update_catch_downloads,
+            desktop_commands::next_batch_name,
             desktop_commands::forget_sessions,
             desktop_commands::move_job_file,
             desktop_commands::choose_batch_thumbnail,

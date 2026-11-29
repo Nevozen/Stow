@@ -356,6 +356,7 @@ test('browser handoff asks in Stow, tracks real bytes, and keeps the file in its
   )
   try {
     app = await startDesktop(directory)
+    await invoke('update_catch_downloads', { value: false })
     await textAppears(app, 'h2', 'No batches yet')
     await click(app, 'New batch')
     await fill(app, 'input[aria-label="Batch name"]', 'Browser files')
@@ -425,6 +426,100 @@ test('browser handoff asks in Stow, tracks real bytes, and keeps the file in its
   }
 })
 
+test('browser catching offers download now and add to batch without arming', async () => {
+  const extensionId = 'emlcbknngipddjejmjecjlnfmihoekga'
+  const directory = await mkdtemp(join(tmpdir(), 'stow-catch-'))
+  const filename = 'caught-now.bin'
+  const batchFilename = 'caught-batch.bin'
+  const payload = globalThis.Buffer.from(Uint8Array.from({ length: 128 * 1024 }, (_, index) => index % 251))
+  const server = httpServer((request, response) => {
+    if (!request.url?.startsWith('/file')) {
+      response.writeHead(404).end()
+      return
+    }
+    if (request.headers.cookie !== 'session=fixture') {
+      response.writeHead(403, { 'Content-Type': 'text/html' }).end('Sign in first.')
+      return
+    }
+    response.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Content-Length': payload.length,
+    })
+    response.end(payload)
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const origin = `http://127.0.0.1:${server.address().port}`
+  let app
+  let native
+  const invoke = (command, args = {}) => app.evaluate(
+    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`,
+  )
+  const offer = async (name) => {
+    native = nativeMessenger(directory, extensionId)
+    assert.equal(await native.ask({ type: 'probe' }), 'match')
+    assert.equal(await native.ask({ type: 'claim', origins: [origin] }), 'hold')
+    assert.equal(await native.ask({
+      type: 'offer', origin, filename: name, total: payload.length, received: 8, finished: false, controls: 2,
+    }), 'wait')
+  }
+  const transfer = async (path) => {
+    await waitFor(async () => await native.ask({ type: 'poll' }) === 'send', 'the transfer request')
+    return native.ask({
+      type: 'transfer', url: `${origin}${path}`, original: `${origin}/before-redirect`, referrer: origin,
+      userAgent: 'stow-fixture/1.0', cookie: 'session=fixture',
+    })
+  }
+  try {
+    app = await startDesktop(directory)
+    await textAppears(app, 'h2', 'No batches yet')
+
+    await offer(filename)
+    await textAppears(app, 'dialog[open] h2', 'Download with Stow?')
+    await textAppears(app, 'dialog[open]', filename)
+    await screenshot(app, 'catch-download-offer')
+    await click(app, 'Download now')
+    assert.equal(await transfer('/file?which=now'), 'wait')
+    await waitFor(async () => await native.ask({ type: 'poll' }) === 'release', 'takeover adoption')
+    await waitFor(async () => (await invoke('list_jobs')).some((job) => job.state === 'completed' && job.filename === filename),
+      'the caught download to complete')
+    await click(app, 'Completed')
+    await textAppears(app, '.transfer-row', filename)
+    assert.deepEqual(await readFile(join(directory, 'library', 'downloads', filename)), payload)
+    assert.equal((await invoke('list_batches')).length, 0)
+    await native.stop()
+
+    await offer(batchFilename)
+    await textAppears(app, 'dialog[open] h2', 'Download with Stow?')
+    await click(app, 'Add to batch')
+    await textAppears(app, 'dialog[open] h2', 'Add to batch')
+    assert.equal(await app.evaluate('document.querySelector(\'input[aria-label="Batch name"]\')?.value'), 'Batch 1')
+    await screenshot(app, 'catch-add-to-batch')
+    await click(app, 'Add to batch')
+    await waitFor(() => app.evaluate('document.querySelector("h1")?.textContent === "Batch 1"'), 'the new batch page')
+    assert.equal(await transfer('/file?which=batch'), 'release')
+    await textAppears(app, '.item-label', batchFilename)
+    const [batch] = await invoke('list_batches')
+    assert.equal(batch.name, 'Batch 1')
+    assert.equal((await invoke('batch_detail', { id: batch.id })).items.length, 1)
+    assert.equal((await invoke('list_jobs')).filter((job) => job.filename === batchFilename).length, 0)
+    await native.stop()
+
+    await click(app, 'Settings')
+    await click(app, 'Catch browser downloads')
+    await waitFor(async () => (await invoke('get_settings')).catchDownloads === false, 'catching off')
+    native = nativeMessenger(directory, extensionId)
+    assert.equal(await native.ask({ type: 'probe' }), 'leave')
+    await native.stop()
+  } finally {
+    await native?.stop()
+    await app?.stop()
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
+  }
+})
+
 test('first run offers browser downloads and connects Stow to the browsers in one click', async () => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'stow-setup-')))
   const extensionId = 'emlcbknngipddjejmjecjlnfmihoekga'
@@ -455,7 +550,7 @@ test('first run offers browser downloads and connects Stow to the browsers in on
 
     // A freshly loaded companion says hello; the dialog confirms it.
     native = nativeMessenger(directory, extensionId)
-    assert.equal(await native.ask({ type: 'status' }), 'ready')
+    assert.equal(await native.ask({ type: 'status' }), 'catching')
     await textAppears(app, 'dialog[open] .setup-done', 'all set')
     await screenshot(app, 'handoff-setup-done')
     await click(app, 'Done')
@@ -756,12 +851,144 @@ async function browserHandoffFixture(name, registry, exe) {
   }
 }
 
+async function browserCatchFixture(name, registry, exe) {
+  const browserTag = name.toLowerCase()
+  const directory = await realpath(await mkdtemp(join(tmpdir(), `stow-catch-${browserTag}-`)))
+  const profile = join(directory, 'profile')
+  const extension = join(directory, 'extension')
+  const downloads = join(directory, 'downloads')
+  const host = `com.nevozen.stow.test_${randomUUID().replaceAll('-', '')}`
+  const keyName = `HKCU\\Software\\${registry}\\NativeMessagingHosts\\${host}`
+  const hostManifest = join(directory, 'host.json')
+  const extensionId = 'emlcbknngipddjejmjecjlnfmihoekga'
+  const filename = 'plain-attachment.bin'
+  const payload = globalThis.Buffer.alloc(256 * 1024, 0x33)
+  let registered = false
+  let requests = 0
+  let app
+  let browser
+  let page
+  let workerConnection
+
+  const server = httpServer((request, response) => {
+    if (request.url === '/page') {
+      response.writeHead(200, { 'Content-Type': 'text/html' })
+      response.end(`<!doctype html><a id="file" href="/file">Plain attachment</a>`)
+      return
+    }
+    if (request.url !== '/file') {
+      response.writeHead(404).end()
+      return
+    }
+    requests += 1
+    response.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Content-Length': payload.length,
+    })
+    if (requests === 1) {
+      response.write(payload.subarray(0, 64 * 1024))
+      return
+    }
+    response.end(payload)
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const site = `http://127.0.0.1:${server.address().port}/page`
+
+  try {
+    await mkdir(join(profile, 'Default'), { recursive: true })
+    await mkdir(downloads)
+    await writeFile(join(profile, 'Default', 'Preferences'), JSON.stringify({
+      download: { default_directory: downloads, prompt_for_download: false },
+    }))
+    await cp('browser-extension', extension, { recursive: true })
+    const handoff = join(extension, 'handoff.js')
+    await writeFile(handoff, (await readFile(handoff, 'utf8')).replace("'com.nevozen.stow'", `'${host}'`))
+    await writeFile(hostManifest, JSON.stringify({
+      name: host, description: 'Isolated Stow test host', type: 'stdio',
+      path: resolve(process.env.STOW_TEST_EXE ?? 'src-tauri/target/debug/stow.exe'),
+      allowed_origins: [`chrome-extension://${extensionId}/`],
+    }))
+    execFileSync('reg.exe', ['add', keyName, '/ve', '/t', 'REG_SZ', '/d', hostManifest, '/f'])
+    registered = true
+
+    app = await startDesktop(directory)
+    await textAppears(app, 'h2', 'No batches yet')
+    browser = spawn(exe, [`--user-data-dir=${profile}`, `--load-extension=${extension}`,
+      '--no-first-run', '--headless=new', '--disable-background-networking', '--remote-debugging-port=0', site], {
+      env: { ...process.env, STOW_TEST_DATA_DIR: join(directory, 'library') },
+      stdio: 'ignore',
+    })
+    let browserError
+    browser.on('error', (error) => { browserError = error })
+    const { siteTarget, workerTarget } = await waitFor(async () => {
+      if (browserError) throw browserError
+      if (browser.exitCode !== null) throw new Error(`${name} exited with ${browser.exitCode}`)
+      try {
+        const [port] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n')
+        const targets = await (await globalThis.fetch(`http://127.0.0.1:${port}/json/list`)).json()
+        const workerTarget = targets.find(({ url }) => url === `chrome-extension://${extensionId}/worker.js`)
+        if (!workerTarget) return null
+        const siteTarget = targets.find(({ url, type }) => type === 'page' && url === site)
+        return siteTarget && { siteTarget, workerTarget }
+      } catch {
+        return null
+      }
+    }, `the isolated ${name} profile and Stow companion`)
+    page = await connectDevTools(siteTarget.webSocketDebuggerUrl)
+    workerConnection = await connectDevTools(workerTarget.webSocketDebuggerUrl)
+    await waitFor(() => page.evaluate('document.readyState === "complete" && Boolean(document.querySelector("#file"))'),
+      'the fixture link')
+    await page.send('Runtime.evaluate', {
+      expression: 'document.querySelector("#file").click()', userGesture: true,
+    })
+    await textAppears(app, 'dialog[open] h2', 'Download with Stow?')
+      .catch(async (error) => {
+        const browserState = await workerConnection.evaluate(`chrome.downloads.search({}).then((items) => items.map(
+          ({ state, paused, danger, bytesReceived, error, mime, url, finalUrl, filename }) =>
+            ({ state, paused, danger, bytesReceived, error, mime, url, finalUrl, filename })))`)
+        throw new Error(`${error.message} (${name}: ${JSON.stringify(browserState)}; requests ${requests}; page ${await page.evaluate("location.href").catch(() => "unavailable")})`, { cause: error })
+      })
+    await textAppears(app, 'dialog[open]', filename)
+    await screenshot(app, `browser-catch-${browserTag}`)
+    await click(app, 'Download now')
+    await waitFor(() => app.evaluate('!document.querySelector("dialog[open]")'), 'the catch prompt to close')
+    await click(app, 'Completed')
+    await textAppears(app, '.transfer-row', filename)
+      .catch(async (error) => {
+        const browserState = await workerConnection.evaluate(`chrome.downloads.search({}).then((items) => items.map(
+          ({ state, paused, danger, bytesReceived, error }) => ({ state, paused, danger, bytesReceived, error })))`).catch(() => 'unavailable')
+        const jobs = await app.evaluate(`window.__TAURI_INTERNALS__.invoke('list_jobs').catch((error) => String(error))`)
+        const pageText = await app.evaluate(`document.body.innerText`)
+        throw new Error(`${error.message} (${name}: ${JSON.stringify(browserState)}; jobs ${JSON.stringify(jobs)}; page ${JSON.stringify(pageText)}; requests ${requests})`, { cause: error })
+      })
+    assert.deepEqual(await readFile(join(directory, 'library', 'downloads', filename)), payload)
+    assert.equal(requests, 2, 'one browser attempt, then one Stow takeover')
+    await waitFor(async () => !(await readdir(downloads)).includes(filename), `the cancelled ${name} copy to disappear`)
+  } finally {
+    workerConnection?.disconnect()
+    page?.disconnect()
+    if (browser?.pid && browser.exitCode === null && browser.signalCode === null) {
+      const exited = once(browser, 'exit')
+      browser.kill()
+      await exited
+    }
+    if (registered) execFileSync('reg.exe', ['delete', keyName, '/f'])
+    await app?.stop()
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 })
+  }
+}
+
 for (const [name, registry, exe] of [
   ['Edge', 'Microsoft\\Edge', process.env.STOW_TEST_EDGE],
   ['Brave', 'Chromium', process.env.STOW_TEST_BRAVE],
 ]) {
   test(`${name} hands a site-confirmed attachment to Stow and saves it once`, { skip: !exe },
     () => browserHandoffFixture(name, registry, exe))
+  test(`${name} catches a plain attachment without arming`, { skip: !exe },
+    () => browserCatchFixture(name, registry, exe))
 }
 
 test('direct transfers write and resume real bytes, reject web pages and never restart silently', async () => {

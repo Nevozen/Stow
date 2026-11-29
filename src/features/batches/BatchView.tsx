@@ -1,5 +1,6 @@
 import { ArrowLeft, Check, Download, File, Grid2X2, KeyRound, Link2, List, Pencil, Plus, Search, X } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import { listen } from '@tauri-apps/api/event'
+import { useCallback, useEffect, useState } from 'react'
 import { Confirm } from '../../components/Confirm.tsx'
 import { Actions, EmptyState, IconButton, SearchBox } from '../../components/controls.tsx'
 import type { Action } from '../../components/controls.tsx'
@@ -29,6 +30,12 @@ interface Props {
 export function BatchView(props: Props) {
   const load = useCallback(() => library.detail(props.id), [props.id])
   const { data, error, reload } = useLoad(load)
+  useEffect(() => {
+    const subscription = listen<{ id: string; batchId: string }>('stow-browser-saved', ({ payload }) => {
+      if (payload.batchId === props.id) void reload()
+    }).catch(() => undefined)
+    return () => { void subscription.then((unlisten) => unlisten?.()) }
+  }, [props.id, reload])
   return (
     <>
       <button className="button quiet back-button" type="button" onClick={props.onBack}>

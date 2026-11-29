@@ -33,6 +33,8 @@ fn main() {
         "update_speed_limit",
         "update_connections",
         "update_remember_sessions",
+        "update_catch_downloads",
+        "next_batch_name",
         "forget_sessions",
         "move_job_file",
         "choose_batch_thumbnail",
