@@ -4,10 +4,12 @@ import { Archive, Download, Layers, Settings as SettingsIcon } from 'lucide-reac
 import { useEffect, useRef, useState } from 'react'
 import { Confirm } from '../components/Confirm.tsx'
 import { BatchView } from '../features/batches/BatchView.tsx'
+import { HandoffOffer, HandoffSetup } from '../features/browser/HandoffSetup.tsx'
 import { Overview } from '../features/batches/Overview.tsx'
 import { BrowserOffer } from '../features/downloads/BrowserHandoff.tsx'
 import { TransferPages } from '../features/downloads/TransferPages.tsx'
 import { Preferences } from '../features/settings/Preferences.tsx'
+import { handoff, OFFER_KEY } from '../lib/handoff.ts'
 import { library } from '../lib/library.ts'
 import { nonterminal, transfers } from '../lib/transfers.ts'
 import type { BrowserPrompt } from '../lib/transfers.ts'
@@ -22,6 +24,7 @@ export function App() {
   const { data: jobs, error: transferError, reload: refreshJobs } = useLoad(transfers.jobs)
   const [exitRequested, setExitRequested] = useState(false)
   const [browserOffer, setBrowserOffer] = useState<BrowserPrompt>()
+  const [handoffStep, setHandoffStep] = useState<'offer' | 'setup'>()
   const active = jobs?.some(nonterminal) ?? false
   const activeCount = jobs?.filter((job) => nonterminal(job) && job.state !== 'requires_browser').length ?? 0
   const completions = jobs?.filter((job) => job.state === 'completed').length ?? 0
@@ -30,6 +33,19 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = settings?.theme ?? 'system'
   }, [settings?.theme])
+
+  // Recommend browser downloads once, when a supported browser is installed
+  // and Stow isn't connected to any yet.
+  const libraryOpen = settings !== null
+  useEffect(() => {
+    if (!libraryOpen || localStorage.getItem(OFFER_KEY)) return
+    let cancelled = false
+    handoff.status().then((status) => {
+      if (!cancelled && status.browsers.some((browser) => browser.installed)
+        && !status.browsers.some((browser) => browser.connected)) setHandoffStep('offer')
+    }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [libraryOpen])
 
   // Fast polling while transfers run; a slow idle poll still picks up jobs
   // that start outside the UI, such as a browser handoff. A hidden window
@@ -137,6 +153,10 @@ export function App() {
             onLayout={(overviewLayout) => savePreferences({ overviewLayout })} />
         )}
       </main>
+      {handoffStep === 'offer' && !browserOffer && !exitRequested && (
+        <HandoffOffer onSetUp={() => setHandoffStep('setup')} onClose={() => setHandoffStep(undefined)} />
+      )}
+      {handoffStep === 'setup' && !exitRequested && <HandoffSetup onClose={() => setHandoffStep(undefined)} />}
       {browserOffer && !exitRequested && <BrowserOffer key={browserOffer.id} offer={browserOffer}
         onClose={() => setBrowserOffer(undefined)}
         onTrack={async () => { go({ type: 'downloads' }); await refreshJobs() }} />}

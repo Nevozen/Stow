@@ -75,6 +75,14 @@ impl Fault {
         "requires_browser",
         "This site returned a page rather than a file. Continue in your browser to download it.",
     );
+    pub const NO_BROWSER: Self = Self::new(
+        "no_browser",
+        "Stow couldn't find Chrome, Edge, or Brave on this computer.",
+    );
+    pub const BROWSER_SETUP: Self = Self::new(
+        "browser_setup",
+        "Stow couldn't connect itself to your browsers. Try again, or follow the manual steps in the README.",
+    );
     pub const BROWSER_BRIDGE: Self = Self::new(
         "browser_bridge",
         "Stow could not connect to the browser companion.",

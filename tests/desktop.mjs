@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises'
 import { createServer as httpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -63,12 +63,13 @@ async function connectDevTools(url) {
   return { send, evaluate, disconnect: () => socket.close() }
 }
 
-async function startDesktop(directory) {
+async function startDesktop(directory, env = {}) {
   const port = await availablePort()
   const profile = await mkdtemp(join(directory, 'webview-'))
   const app = spawn(process.env.STOW_TEST_EXE ?? 'src-tauri/target/debug/stow.exe', [], {
     env: {
       ...process.env,
+      ...env,
       STOW_TEST_DATA_DIR: join(directory, 'library'),
       STOW_TEST_WEBVIEW_DIR: profile,
       // Tauri ignores an absolute dataDirectory from config, so without this
@@ -424,6 +425,56 @@ test('browser handoff asks in Stow, tracks real bytes, and keeps the file in its
   }
 })
 
+test('first run offers browser downloads and connects Stow to the browsers in one click', async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'stow-setup-')))
+  const extensionId = 'emlcbknngipddjejmjecjlnfmihoekga'
+  let app
+  let native
+  try {
+    app = await startDesktop(directory, { STOW_TEST_BROWSERS: 'chrome,edge' })
+    await textAppears(app, 'dialog[open] h2', 'Download from sites that need your browser?')
+    await click(app, 'Set up')
+    await textAppears(app, 'dialog[open] h2', 'Set up browser downloads')
+    await click(app, 'Connect')
+    await textAppears(app, 'dialog[open]', 'Connected to Google Chrome and Microsoft Edge.')
+
+    const manifest = JSON.parse(await readFile(join(directory, 'library', 'browser-host.json'), 'utf8'))
+    assert.equal(manifest.name, 'com.nevozen.stow')
+    assert.equal(manifest.path, resolve(process.env.STOW_TEST_EXE ?? 'src-tauri/target/debug/stow.exe'))
+    assert.deepEqual(manifest.allowed_origins, [`chrome-extension://${extensionId}/`])
+    const registry = execFileSync('reg.exe', ['query', 'HKCU\\Software\\StowTests', '/s'], { encoding: 'utf8' })
+    assert.match(registry, /Google\\Chrome\\NativeMessagingHosts\\com\.nevozen\.stow/)
+    assert.match(registry, /Microsoft\\Edge\\NativeMessagingHosts\\com\.nevozen\.stow/)
+    assert.doesNotMatch(registry, /Chromium\\NativeMessagingHosts/, 'Brave is not installed here')
+
+    const folder = await app.evaluate('document.querySelector("dialog[open] .setup-path")?.textContent')
+    assert.ok(folder?.endsWith('browser-extension') && !folder.startsWith('\\\\?\\'), `bundled extension folder: ${folder}`)
+    assert.equal(JSON.parse(await readFile(join(folder, 'manifest.json'), 'utf8')).name, 'Stow Browser Handoff')
+    await textAppears(app, 'dialog[open] .setup-waiting', 'Waiting for the extension')
+    await screenshot(app, 'handoff-setup')
+
+    // A freshly loaded companion says hello; the dialog confirms it.
+    native = nativeMessenger(directory, extensionId)
+    assert.equal(await native.ask({ type: 'status' }), 'ready')
+    await textAppears(app, 'dialog[open] .setup-done', 'all set')
+    await screenshot(app, 'handoff-setup-done')
+    await click(app, 'Done')
+
+    await click(app, 'Settings')
+    await textAppears(app, '.settings-row', 'Connected to Google Chrome and Microsoft Edge.')
+    await textAppears(app, '.settings-row button', 'Set up again')
+  } finally {
+    await native?.stop()
+    await app?.stop()
+    try {
+      execFileSync('reg.exe', ['delete', 'HKCU\\Software\\StowTests', '/f'], { stdio: 'ignore' })
+    } catch {
+      // Nothing was registered.
+    }
+    await rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 })
+  }
+})
+
 test('protocol v2 hands the confirmed download to Stow with cookies, then pauses and resumes', async () => {
   const extensionId = 'emlcbknngipddjejmjecjlnfmihoekga'
   const directory = await mkdtemp(join(tmpdir(), 'stow-takeover-'))
@@ -592,15 +643,13 @@ async function browserHandoffFixture(name, registry, exe) {
 
   try {
     await mkdir(join(profile, 'Default'), { recursive: true })
-    await mkdir(extension)
     await mkdir(downloads)
     await writeFile(join(profile, 'Default', 'Preferences'), JSON.stringify({
       download: { default_directory: downloads, prompt_for_download: false },
     }))
-    for (const file of ['manifest.json', 'worker.js', 'handoff.js', 'popup.html', 'popup.css', 'popup.js']) {
-      const content = await readFile(join('browser-extension', file), 'utf8')
-      await writeFile(join(extension, file), file === 'handoff.js' ? content.replace("'com.nevozen.stow'", `'${host}'`) : content)
-    }
+    await cp('browser-extension', extension, { recursive: true })
+    const handoff = join(extension, 'handoff.js')
+    await writeFile(handoff, (await readFile(handoff, 'utf8')).replace("'com.nevozen.stow'", `'${host}'`))
     await writeFile(hostManifest, JSON.stringify({
       name: host, description: 'Isolated Stow test host', type: 'stdio',
       path: resolve(process.env.STOW_TEST_EXE ?? 'src-tauri/target/debug/stow.exe'),

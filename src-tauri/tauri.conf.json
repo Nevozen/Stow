@@ -31,6 +31,9 @@
     "publisher": "Nevozen",
     "category": "Utility",
     "shortDescription": "A local-first, batch-first download manager",
-    "icon": ["icons/icon.ico", "icons/icon.png"]
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": {
+      "../browser-extension/": "browser-extension/"
+    }
   }
 }

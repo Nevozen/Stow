@@ -75,6 +75,12 @@ fn main() {
             #[cfg(not(windows))]
             let browser = Err(fault::Fault::BROWSER_BRIDGE);
             app.manage(browser::BrowserState(browser));
+            #[cfg(windows)]
+            if let Ok(directory) = commands::library_directory(app) {
+                let setup = handoff_setup(app, &directory);
+                setup.refresh();
+                app.manage(desktop_commands::HandoffSetup(setup));
+            }
             app.manage(transfer_commands::TransferState(transfers));
             app.manage(commands::LibraryState(library));
             Ok(())
@@ -123,6 +129,14 @@ fn main() {
             desktop_commands::open_download_folder,
             desktop_commands::open_downloaded_file,
             desktop_commands::reveal_downloaded_file,
+            #[cfg(windows)]
+            desktop_commands::browser_setup_status,
+            #[cfg(windows)]
+            desktop_commands::connect_browsers,
+            #[cfg(windows)]
+            desktop_commands::open_browser_for_setup,
+            #[cfg(windows)]
+            desktop_commands::reveal_extension_folder,
             browser::continue_browser_download,
             browser::decide_browser_download,
         ])
@@ -143,6 +157,36 @@ fn main() {
         })
         .run(context)
         .expect("could not start Stow");
+}
+
+#[cfg(windows)]
+fn handoff_setup(app: &tauri::App, directory: &std::path::Path) -> browser::setup::Setup {
+    // Without the \\?\ prefix: the user copies this path into a folder picker.
+    let extension = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|resources| dunce::simplified(&resources).join("browser-extension"));
+    let exe = std::env::current_exe().unwrap_or_default();
+    let setup = browser::setup::Setup::new(directory, extension, exe);
+    // Desktop tests keep registry writes in a throwaway subtree and choose
+    // which browsers appear installed.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("STOW_TEST_DATA_DIR").is_some() {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        directory.hash(&mut hash);
+        let browsers = std::env::var("STOW_TEST_BROWSERS")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|name| serde_json::from_value(serde_json::json!(name.trim())).ok())
+            .collect();
+        return setup.isolated(
+            format!(r"Software\StowTests\{:016x}\", hash.finish()),
+            browsers,
+        );
+    }
+    setup
 }
 
 #[cfg(all(windows, debug_assertions))]

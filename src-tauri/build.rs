@@ -44,6 +44,10 @@ fn main() {
         "reveal_downloaded_file",
         "continue_browser_download",
         "decide_browser_download",
+        "browser_setup_status",
+        "connect_browsers",
+        "open_browser_for_setup",
+        "reveal_extension_folder",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("could not prepare Stow's desktop resources");

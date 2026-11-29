@@ -52,6 +52,10 @@
     "allow-open-downloaded-file",
     "allow-reveal-downloaded-file",
     "allow-continue-browser-download",
-    "allow-decide-browser-download"
+    "allow-decide-browser-download",
+    "allow-browser-setup-status",
+    "allow-connect-browsers",
+    "allow-open-browser-for-setup",
+    "allow-reveal-extension-folder"
   ]
 }
