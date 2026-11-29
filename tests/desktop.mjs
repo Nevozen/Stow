@@ -71,6 +71,9 @@ async function startDesktop(directory) {
       ...process.env,
       STOW_TEST_DATA_DIR: join(directory, 'library'),
       STOW_TEST_WEBVIEW_DIR: profile,
+      // Tauri ignores an absolute dataDirectory from config, so without this
+      // the test WebView would share the real app's profile and localStorage.
+      WEBVIEW2_USER_DATA_FOLDER: profile,
       STOW_TEST_DEVTOOLS_PORT: String(port),
     },
     stdio: 'inherit',
