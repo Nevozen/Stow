@@ -466,7 +466,7 @@ fn range_fixture(
     ranges: bool,
     delay: Duration,
     slow: Option<(u64, u64, Duration)>,
-    refuse: bool,
+    refuse: Option<&'static str>,
 ) -> RangeFixture {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = server.local_addr().unwrap();
@@ -509,9 +509,14 @@ fn range_fixture(
                     open,
                     if_range: request.header("if-range").map(str::to_owned),
                 });
-                if refuse && range.is_some() {
+                if let Some(status) = refuse
+                    && range.is_some()
+                {
                     let _ = connection.write_all(
-                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
                     );
                     return;
                 }
@@ -577,7 +582,7 @@ fn transfers_on(library: &Arc<Library>, root: &Path) -> Arc<Transfers> {
 fn a_segmented_download_spreads_across_connections_and_matches_bytes() {
     let files = tempfile::tempdir().unwrap();
     let body = payload(8 * 1024 * 1024);
-    let fixture = range_fixture(body.clone(), true, Duration::from_millis(12), None, false);
+    let fixture = range_fixture(body.clone(), true, Duration::from_millis(12), None, None);
     let library = Arc::new(Library::open(Path::new(":memory:")).unwrap());
     let batch = library.create_batch().unwrap();
     let item = library
@@ -619,7 +624,7 @@ fn a_segmented_download_spreads_across_connections_and_matches_bytes() {
 fn pausing_and_resuming_a_segmented_download_reopens_unfinished_segments() {
     let files = tempfile::tempdir().unwrap();
     let body = payload(4 * 1024 * 1024);
-    let fixture = range_fixture(body.clone(), true, Duration::from_millis(20), None, false);
+    let fixture = range_fixture(body.clone(), true, Duration::from_millis(20), None, None);
     let library = Arc::new(Library::open(Path::new(":memory:")).unwrap());
     let batch = library.create_batch().unwrap();
     let item = library
@@ -637,8 +642,14 @@ fn pausing_and_resuming_a_segmented_download_reopens_unfinished_segments() {
     let running = wait_job(&transfers, |job| {
         job.state == JobState::Downloading && job.downloaded_bytes >= 512 * 1024
     });
+    let asked = std::time::Instant::now();
     transfers.pause(&running.id).unwrap();
     let paused = wait_job(&transfers, |job| job.state == JobState::Paused);
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "pause took {:?}",
+        asked.elapsed()
+    );
     assert!(paused.resumable);
     let before = fixture.seen.lock().unwrap().len();
     transfers.resume(&paused.id).unwrap();
@@ -667,7 +678,13 @@ fn pausing_and_resuming_a_segmented_download_reopens_unfinished_segments() {
 fn a_server_refusing_ranges_completes_on_the_first_connection() {
     let files = tempfile::tempdir().unwrap();
     let body = payload(3 * 1024 * 1024);
-    let fixture = range_fixture(body.clone(), true, Duration::from_millis(15), None, true);
+    let fixture = range_fixture(
+        body.clone(),
+        true,
+        Duration::from_millis(15),
+        None,
+        Some("503 Service Unavailable"),
+    );
     let library = Arc::new(Library::open(Path::new(":memory:")).unwrap());
     let batch = library.create_batch().unwrap();
     let item = library
@@ -692,10 +709,51 @@ fn a_server_refusing_ranges_completes_on_the_first_connection() {
 }
 
 #[test]
+fn extra_connections_answered_with_403_leave_the_first_to_finish() {
+    let files = tempfile::tempdir().unwrap();
+    let body = payload(3 * 1024 * 1024);
+    let fixture = range_fixture(
+        body.clone(),
+        true,
+        Duration::from_millis(5),
+        None,
+        Some("403 Forbidden"),
+    );
+    let library = Arc::new(Library::open(Path::new(":memory:")).unwrap());
+    let batch = library.create_batch().unwrap();
+    let item = library
+        .add_item(
+            &batch.id,
+            &format!("http://{}/big.bin", fixture.address),
+            "",
+            false,
+        )
+        .unwrap();
+    let transfers = transfers_on(&library, files.path());
+    transfers
+        .enqueue(None, &[item.id], Intent::Start, Priority::Normal)
+        .unwrap();
+    let done = wait_job(&transfers, |job| {
+        job.state == JobState::Completed || job.state == JobState::Failed
+    });
+    assert_eq!(done.state, JobState::Completed, "{:?}", done.message);
+    assert_eq!(fs::read(done.path().unwrap()).unwrap(), body);
+    assert!(
+        fixture
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| request.range.is_some()),
+        "a range request must have been refused for this test to mean anything"
+    );
+}
+
+#[test]
 fn a_file_without_range_support_downloads_over_one_connection() {
     let files = tempfile::tempdir().unwrap();
     let body = payload(3 * 1024 * 1024);
-    let fixture = range_fixture(body.clone(), false, Duration::ZERO, None, false);
+    let fixture = range_fixture(body.clone(), false, Duration::ZERO, None, None);
     let library = Arc::new(Library::open(Path::new(":memory:")).unwrap());
     let batch = library.create_batch().unwrap();
     let item = library
@@ -724,7 +782,7 @@ fn finished_connections_steal_the_largest_unfinished_segment() {
     // Six 1 MiB segments; segment two is artificially slow so idle workers
     // steal its tail.
     let slow = Some((2 * 1024 * 1024, 3 * 1024 * 1024, Duration::from_millis(100)));
-    let fixture = range_fixture(body.clone(), true, Duration::ZERO, slow, false);
+    let fixture = range_fixture(body.clone(), true, Duration::ZERO, slow, None);
     let library = Arc::new(Library::open(Path::new(":memory:")).unwrap());
     let batch = library.create_batch().unwrap();
     let item = library
@@ -757,7 +815,7 @@ fn finished_connections_steal_the_largest_unfinished_segment() {
 fn the_speed_limit_applies_across_all_connections() {
     let files = tempfile::tempdir().unwrap();
     let body = payload(2 * 1024 * 1024 + 512 * 1024);
-    let fixture = range_fixture(body.clone(), true, Duration::ZERO, None, false);
+    let fixture = range_fixture(body.clone(), true, Duration::ZERO, None, None);
     let library = Arc::new(Library::open(Path::new(":memory:")).unwrap());
     let batch = library.create_batch().unwrap();
     let item = library
