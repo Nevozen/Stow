@@ -28,10 +28,9 @@ fn main() {
     let context = desktop_test_context(context);
 
     let mut builder = tauri::Builder::default();
-    // Only one Stow may own the library: a second copy would mark the first
-    // one's running downloads as interrupted on startup. A second launch
-    // brings the running window forward instead. Desktop tests run isolated
-    // copies against their own temporary library.
+    // The library lock already refuses a second copy with an error; bring
+    // the running window forward instead, like other download managers.
+    // Desktop tests run isolated copies against their own temporary library.
     #[cfg(debug_assertions)]
     let isolated = std::env::var_os("STOW_TEST_DATA_DIR").is_some();
     #[cfg(not(debug_assertions))]

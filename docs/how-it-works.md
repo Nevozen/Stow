@@ -61,9 +61,8 @@ files or recontacting the host; retry is explicit.
 
 ## Local data
 
-Only one copy of Stow runs at a time. Opening it again brings the running
-window to the front, because a second copy would treat the first copy's
-downloads as interrupted.
+Only one copy of Stow runs at a time: the library is locked while it's open,
+and opening Stow again brings the running window to the front.
 
 The application ID is `com.nevozen.stow`. On Windows the library is
 `%LOCALAPPDATA%\com.nevozen.stow\stow.sqlite3`. It includes original URLs,
