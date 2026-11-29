@@ -23,3 +23,6 @@
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Store upload built by scripts/Package-StowExtension.ps1
+/dist-extension/
