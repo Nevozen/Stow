@@ -8,3 +8,18 @@
 .env
 .env.*
 !.env.example
+
+# Internal planning and agent notes (kept locally, not published)
+/AGENTS.md
+/DESIGN.md
+/PLAN.md
+/PRODUCT.md
+/PROMPT.md
+
+# Editor and OS clutter
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
