@@ -50,7 +50,18 @@ Everything stays on your machine: no account, no cloud sync, no telemetry.
 
 ## Installation
 
-There are no prebuilt releases yet. Build the Windows installer from source:
+Download `Stow_<version>_x64-setup.exe` from the
+[latest release](https://github.com/Nevozen/Stow/releases/latest) and run it.
+It installs for your Windows user only, without admin rights, and keeps your
+library when you upgrade. Windows 10 or 11 (x64) is required; Windows x64 is the
+only tested target.
+
+The installer isn't code-signed yet, so SmartScreen may show "Windows protected
+your PC". Choose **More info**, then **Run anyway**. Each release lists SHA-256
+checksums in `SHA256SUMS.txt`.
+
+To build the installer yourself instead, see [Development](#development) for
+the toolchain, then run:
 
 ```sh
 git clone https://github.com/Nevozen/Stow.git
@@ -59,9 +70,7 @@ npm ci
 npm run tauri build -- --ci
 ```
 
-The unsigned NSIS installer is written to
-`src-tauri/target/release/bundle/nsis/`. See [Development](#development) for
-the required toolchain. Windows x64 is the only tested target.
+The installer is written to `src-tauri/target/release/bundle/nsis/`.
 
 ## Getting started
 
@@ -152,6 +161,21 @@ Set `STOW_CAPTURE_SCREENSHOTS=1` to save screenshots to `test-results/`. Set
 `STOW_TEST_EDGE` or `STOW_TEST_BRAVE` to the browser executable to also test
 the browser handoff in a throwaway profile. CI runs all of these on
 `windows-latest` and builds the installer without publishing it.
+
+### Releasing
+
+Set the same version in `package.json`, `src-tauri/tauri.conf.json`, and
+`src-tauri/Cargo.toml` (then `cargo update -p stow`), merge it to `main`, and push a
+matching tag:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The Release workflow checks that the tag matches all three versions, runs the
+tests, builds the installer, and publishes a GitHub release with the installer
+and `SHA256SUMS.txt`.
 
 ### Tech stack
 
