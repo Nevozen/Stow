@@ -37,7 +37,7 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
   const preset = SPEED_PRESETS.find(({ value }) => value === limit)
 
   return (
-    <>
+    <div className="settings-page">
       <header className="page-header"><div><h1>Settings</h1><p>Download and appearance preferences.</p></div></header>
       {error && <p className="error" role="alert">{error}</p>}
       <section className="settings-section" aria-labelledby="downloads-heading">
@@ -151,6 +151,6 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
           <p>Delete every saved browser session? Links that need one will ask you to use the browser again.</p>
         </Confirm>
       )}
-    </>
+    </div>
   )
 }

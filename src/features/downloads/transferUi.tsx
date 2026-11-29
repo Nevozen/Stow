@@ -80,6 +80,9 @@ const GAUGE_SEGMENTS: readonly { from: number; to: number; tone: string }[] = [
 
 const GAUGE_CENTER = { x: 60, y: 58 }
 const GAUGE_RADIUS = 48
+const GAUGE_STROKE = 10
+/** Butt-capped segments overlap by this fraction so no anti-aliasing seam shows between them. */
+const SEAM = 0.004
 const INNER_RADIUS = 34
 
 function gaugePoint(fraction: number, radius: number): [number, number] {
@@ -145,23 +148,34 @@ export function SpeedGauge({ speed, limit }: { speed: number; limit: number | nu
   const summary = limit === null
     ? `Speed limit unlimited, current ${formatSpeed(speed)}`
     : `Speed limit ${formatSpeed(limit)}, current ${formatSpeed(speed)}`
-  const [needleX, needleY] = gaugePoint(Math.min(fill, 1), GAUGE_RADIUS - 10)
+  const shownFill = Math.min(1, Math.max(0, fill))
+  const [needleX, needleY] = gaugePoint(shownFill, GAUGE_RADIUS - 10)
+  const tone = (fraction: number) => GAUGE_SEGMENTS.find(({ to }) => fraction <= to)?.tone ?? 'var(--primary)'
+  const cap = (fraction: number, color: string) => {
+    const [cx, cy] = gaugePoint(fraction, GAUGE_RADIUS)
+    return <circle cx={cx} cy={cy} r={GAUGE_STROKE / 2} style={{ fill: color }} />
+  }
   return (
     <div className="gauge-wrap" data-fraction={target.toFixed(2)} role="img" aria-label={summary}>
       <svg className="gauge" viewBox="0 0 120 64" aria-hidden="true">
-        {GAUGE_SEGMENTS.map((segment) => (
-          <path key={`track-${segment.from}`} className="gauge-track" style={{ stroke: segment.tone }}
-            d={gaugeArc(segment.from, segment.to, GAUGE_RADIUS)} />
-        ))}
-        {GAUGE_SEGMENTS.map((segment) => {
-          const part = Math.min(1, Math.max(0, (fill - segment.from) / (segment.to - segment.from)))
-          if (part <= 0) return null
-          return (
-            <path key={segment.from} className="gauge-fill" style={{ stroke: segment.tone }}
-              pathLength={1} strokeDasharray={`${part} 1`}
-              d={gaugeArc(segment.from, segment.to, GAUGE_RADIUS)} />
-          )
-        })}
+        <g className="gauge-track">
+          {GAUGE_SEGMENTS.map((segment) => (
+            <path key={segment.from} style={{ stroke: segment.tone }}
+              d={gaugeArc(segment.from, Math.min(1, segment.to + SEAM), GAUGE_RADIUS)} />
+          ))}
+          {cap(0, tone(0))}
+          {cap(1, tone(1))}
+        </g>
+        {shownFill > 0 && (
+          <g className="gauge-fill">
+            {GAUGE_SEGMENTS.filter((segment) => shownFill > segment.from).map((segment) => (
+              <path key={segment.from} style={{ stroke: segment.tone }}
+                d={gaugeArc(segment.from, Math.min(shownFill, segment.to + SEAM), GAUGE_RADIUS)} />
+            ))}
+            {cap(0, tone(0))}
+            {cap(shownFill, tone(shownFill))}
+          </g>
+        )}
         {live > 0 && (
           <path className="gauge-live" pathLength={1} strokeDasharray={`${Math.min(live, 1)} 1`}
             d={gaugeArc(0, 1, INNER_RADIUS)} />

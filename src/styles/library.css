@@ -7,10 +7,18 @@ input:not([type="checkbox"]), select, textarea {
   border: 1px solid transparent;
   border-radius: var(--radius-control);
   padding: 6px 10px;
-  background: var(--panel);
+  background-color: var(--panel);
   color: var(--foreground);
 }
-input:not([type="checkbox"]):focus, select:focus, textarea:focus { background: var(--card); border-color: var(--primary); outline: none; }
+input:not([type="checkbox"]):focus, select:focus, textarea:focus { background-color: var(--card); border-color: var(--primary); outline: none; }
+select {
+  appearance: none;
+  padding-inline: 12px 34px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238e8e96' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 14px 14px;
+}
 
 input::placeholder, textarea::placeholder { color: var(--muted); }
 .muted { color: var(--muted); }
@@ -266,7 +274,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .dialog-copy { margin: 12px 0; }
 .dialog-actions { display: flex; justify-content: end; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 
-.settings-section { max-width: 640px; margin-bottom: 22px; }
+.settings-page { width: 100%; max-width: 760px; margin-inline: auto; }
+.settings-section { margin-bottom: 22px; }
 .settings-section > h2 {
   margin: 0 4px 8px;
   font-size: 15px;

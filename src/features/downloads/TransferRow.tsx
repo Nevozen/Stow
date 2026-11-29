@@ -52,13 +52,6 @@ export function TransferRow({ job, handlers }: { job: Job; handlers: RowHandlers
       <div className="transfer-description">
         <div className="transfer-title">
           <span className="truncate" title={name}>{name}</span>
-          {job.priority === 'high' && (
-            <span className="priority-chip high"><ArrowUp size={11} aria-hidden="true" /> High</span>
-          )}
-          {job.priority === 'low' && (
-            <span className="priority-chip low"><ArrowDown size={11} aria-hidden="true" /> Low</span>
-          )}
-          <span className={`chip state-${job.source === 'browser' ? 'browser' : job.state}`}>{stateLabel[job.state]}</span>
         </div>
         <p className="small muted truncate" title={job.filename ? `${job.label} - ${job.host}` : job.host}>
           {job.filename && job.filename !== job.label && <>{job.label} &middot; </>}{job.host}
@@ -72,6 +65,15 @@ export function TransferRow({ job, handlers }: { job: Job; handlers: RowHandlers
             max={job.totalBytes ?? undefined} />
         )}
         {status && <p className={`small numbers ${failing ? 'danger-text' : 'muted'}`}>{status}</p>}
+      </div>
+      <div className="transfer-badges">
+        {job.priority === 'high' && (
+          <span className="priority-chip high"><ArrowUp size={11} aria-hidden="true" /> High</span>
+        )}
+        {job.priority === 'low' && (
+          <span className="priority-chip low"><ArrowDown size={11} aria-hidden="true" /> Low</span>
+        )}
+        <span className={`chip state-${job.source === 'browser' ? 'browser' : job.state}`}>{stateLabel[job.state]}</span>
       </div>
       <div className="row-actions">
         {job.canPause && (
