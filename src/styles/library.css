@@ -400,3 +400,45 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .offer-fields { display: grid; gap: 10px; margin-block: 10px; }
 .offer-field, .offer-fields label { display: grid; gap: 4px; font-weight: 550; }
 .offer-field select, .offer-fields input { width: 100%; margin-top: 4px; font-weight: 400; }
+
+/* Browser downloads setup */
+.setup-steps { display: grid; gap: 14px; margin: 16px 0 4px; padding: 0; list-style: none; }
+.setup-steps > li { display: flex; gap: 12px; align-items: flex-start; }
+.setup-steps > li.pending { opacity: .5; }
+.step-mark {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--fill-strong);
+  font-size: 12px;
+  font-weight: 600;
+}
+.setup-steps > li.done .step-mark { background: var(--success); color: #fff; }
+.step-body { display: grid; flex: 1; gap: 6px; min-width: 0; }
+.step-body p { margin: 0; }
+.step-body > .button { justify-self: start; }
+.setup-substeps { display: grid; gap: 8px; margin: 2px 0 0; padding-left: 18px; font-size: 13px; }
+.setup-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
+.setup-copy .button { min-height: 28px; padding-inline: 8px; font-size: 12px; }
+.setup-copy code {
+  min-width: 0;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12px;
+}
+.setup-path { flex-basis: 100%; overflow-wrap: anywhere; }
+.step-body, .setup-substeps, .setup-substeps > li { min-width: 0; }
+.setup-browser { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.setup-waiting { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.setup-waiting svg { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.setup-done { margin: 12px 0 0; color: var(--success); font-size: 13px; }
+.setup-done strong { color: var(--foreground); }
+
+@media (prefers-reduced-motion: reduce) {
+  .setup-waiting svg { animation: none; }
+}

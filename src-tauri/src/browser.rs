@@ -1,4 +1,6 @@
 #[cfg(windows)]
+pub mod setup;
+#[cfg(windows)]
 pub mod transport;
 
 use std::{
@@ -31,6 +33,8 @@ pub struct Browser {
     library: Arc<Library>,
     transfers: Result<Arc<Transfers>>,
     capture: Mutex<Option<Capture>>,
+    /// The companion has reached this Stow session at least once.
+    seen: std::sync::atomic::AtomicBool,
 }
 
 struct Capture {
@@ -152,7 +156,16 @@ impl Browser {
             library,
             transfers,
             capture: Mutex::new(None),
+            seen: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    pub fn mark_seen(&self) {
+        self.seen.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn extension_seen(&self) -> bool {
+        self.seen.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Option<Capture>>> {

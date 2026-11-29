@@ -34,7 +34,10 @@ unsafe extern "system" {
 use super::{Browser, Reply, Request};
 use crate::fault::{Fault, Result};
 
-const ORIGIN: &str = "chrome-extension://emlcbknngipddjejmjecjlnfmihoekga/";
+/// Extension origins allowed to start the native host: the unpacked
+/// companion (its ID comes from the manifest key). Add store-assigned IDs
+/// here once the companion is published.
+pub const ORIGINS: &[&str] = &["chrome-extension://emlcbknngipddjejmjecjlnfmihoekga/"];
 const MAX_FRAME: usize = 16 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -62,7 +65,7 @@ pub fn run_if_native_host() -> bool {
     if !arg.starts_with("chrome-extension://") {
         return false;
     }
-    if arg == ORIGIN {
+    if ORIGINS.contains(&arg.as_str()) {
         let _ = relay();
     }
     true
@@ -199,7 +202,9 @@ async fn accept(
     bridge: &Arc<Browser>,
     app: &AppHandle,
 ) -> io::Result<()> {
-    match receive(&mut pipe).await? {
+    let request = receive(&mut pipe).await?;
+    bridge.mark_seen();
+    match request {
         Request::Status => return respond(&mut pipe, bridge.status()).await,
         Request::Probe if bridge.armed() => {}
         _ => return respond(&mut pipe, Reply::Leave).await,

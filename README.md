@@ -81,30 +81,24 @@ Downloads go to your Windows Downloads folder unless you choose another one.
 ## Browser handoff
 
 Some sites only release a file after you sign in or confirm in a browser. The
-optional companion extension in [`browser-extension/`](browser-extension)
-hands those downloads to Stow. It isn't in a browser store yet, so you set it
-up once by hand:
+optional companion extension hands those downloads to Stow, which then
+downloads them with its own engine.
 
-1. From the same release, download **Source code (zip)** and extract it to a
-   folder you'll keep, such as `Documents\Stow-companion`. Your browser loads
-   the extension from that folder.
-2. Open PowerShell in the extracted folder and register the installed app for
-   your browser:
+Stow offers to set this up the first time you open it. You can also start it
+from **Settings → Browser downloads → Set up**:
 
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\scripts\Register-StowBrowser.ps1 -StowExe "$env:LOCALAPPDATA\Stow\stow.exe" -Browser Chrome
-   ```
+1. Choose **Connect**. Stow registers itself with Chrome, Edge, and Brave for
+   your Windows account. No admin rights needed.
+2. Add the extension, which ships with Stow. In your browser, open the
+   extensions page (Stow shows the address to copy), turn on
+   **Developer mode**, choose **Load unpacked**, and select the folder Stow
+   shows.
+3. Stow confirms when the extension connects. Then, on a link that needs the
+   browser, choose **Download now → Continue in browser** and confirm the
+   download on the website.
 
-   Use `-Browser Edge` or `-Browser Brave` as needed; without `-Browser` it
-   registers Chrome and Edge. `-ExecutionPolicy Bypass` applies to this one
-   command only.
-3. Open `chrome://extensions` (or `edge://` / `brave://`), turn on
-   **Developer mode**, choose **Load unpacked**, and select the
-   `browser-extension` folder inside the extracted folder.
-4. In Stow, choose **Download now → Continue in browser** on a link that needs
-   it, and confirm the download on the website.
-
-Run step 2 again if you reinstall Stow somewhere else.
+Browsers don't let apps install extensions that aren't in their store, so step
+2 stays manual until the companion is published there.
 
 Stow doesn't install anything into your browser, import your history, or
 bypass a site's access controls. See [docs/browser-handoff.md](docs/browser-handoff.md)
@@ -119,7 +113,9 @@ like any file with private links. Saved browser sessions are encrypted with
 Windows DPAPI for your account. You can forget one session or all of them at
 any time.
 
-More detail on the transfer engine, pause/resume behavior, and storage is in
+Stow and its extension send nothing to any server: no account, analytics, or
+telemetry. See the [privacy policy](PRIVACY.md). More detail on the transfer
+engine, pause/resume behavior, and storage is in
 [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Development

@@ -254,6 +254,49 @@ pub fn reveal_downloaded_file(state: State<'_, LibraryState>, id: String) -> Res
         .map_err(|_| Fault::new("reveal_file", "Windows could not reveal this file."))
 }
 
+#[cfg(windows)]
+pub struct HandoffSetup(pub crate::browser::setup::Setup);
+
+#[cfg(windows)]
+#[tauri::command(async)]
+pub fn browser_setup_status(
+    setup: State<'_, HandoffSetup>,
+    browser: State<'_, crate::browser::BrowserState>,
+) -> Result<crate::browser::setup::Status> {
+    let seen = browser
+        .0
+        .as_ref()
+        .is_ok_and(|browser| browser.extension_seen());
+    Ok(setup.0.status(seen))
+}
+
+#[cfg(windows)]
+#[tauri::command(async)]
+pub fn connect_browsers(
+    setup: State<'_, HandoffSetup>,
+    browser: State<'_, crate::browser::BrowserState>,
+) -> Result<crate::browser::setup::Status> {
+    setup.0.connect()?;
+    browser_setup_status(setup, browser)
+}
+
+#[cfg(windows)]
+#[tauri::command(async)]
+pub fn open_browser_for_setup(
+    setup: State<'_, HandoffSetup>,
+    kind: crate::browser::setup::Kind,
+) -> Result<()> {
+    setup.0.open(kind)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub fn reveal_extension_folder(setup: State<'_, HandoffSetup>) -> Result<()> {
+    let folder = setup.0.extension_folder().ok_or(Fault::BROWSER_SETUP)?;
+    tauri_plugin_opener::reveal_item_in_dir(folder)
+        .map_err(|_| Fault::new("reveal_file", "Windows could not show this folder."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

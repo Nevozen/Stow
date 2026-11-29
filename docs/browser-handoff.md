@@ -9,8 +9,11 @@ confirmed in Chrome, Edge, or Brave. For a feature overview, see the
 Browser handoff is optional and Windows-only. It needs this repo's unpacked
 companion; nothing is installed into your browser by Stow or its installer.
 
-1. Build the current app and keep it open. From PowerShell in the repo, register
-   the exact executable you are running. For a regular debug build:
+1. Connect Stow to your browser. In an installed Stow, use **Settings →
+   Browser downloads → Set up → Connect**, which registers the running
+   executable for every installed browser and keeps it up to date. For a
+   development build, you can instead build the app, keep it open, and
+   register the exact executable from PowerShell in the repo:
 
    ```powershell
    npm run tauri build -- --debug --no-bundle --ci
@@ -22,8 +25,9 @@ companion; nothing is installed into your browser by Stow or its installer.
    Registration is per Windows user; Brave uses the Chromium host lookup.
    Run the script again if the executable moves.
 2. In `chrome://extensions`, `edge://extensions`, or `brave://extensions`, turn
-   on Developer mode, choose **Load unpacked**, and select this repo's
-   `browser-extension` folder. Use the configured browser and profile that
+   on Developer mode, choose **Load unpacked**, and select the
+   `browser-extension` folder: the one the setup dialog shows (installed with
+   Stow), or this repo's for a development build. Use the configured browser and profile that
    Windows opens by default.
 3. In Stow, use **Download now** on a saved URL that needs the browser, then
    **Continue in browser**. You can also use **Download via browser** in the

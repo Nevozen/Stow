@@ -22,7 +22,7 @@ pub fn open_library(app: &tauri::App) -> Result<Arc<Library>> {
     Library::open_exclusive(&directory.join("stow.sqlite3")).map(Arc::new)
 }
 
-fn library_directory(app: &tauri::App) -> Result<std::path::PathBuf> {
+pub fn library_directory(app: &tauri::App) -> Result<std::path::PathBuf> {
     #[cfg(debug_assertions)]
     if let Some(path) = std::env::var_os("STOW_TEST_DATA_DIR") {
         return Ok(path.into());

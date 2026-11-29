@@ -1,8 +1,11 @@
 import { useState } from 'react'
+import { HandoffSetup } from '../browser/HandoffSetup.tsx'
 import { Confirm } from '../../components/Confirm.tsx'
 import { Toggle } from '../../components/controls.tsx'
 import { formatSpeed } from '../../lib/format.ts'
+import { browserNames, EXTENSION_SEEN_KEY, handoff } from '../../lib/handoff.ts'
 import { faultMessage } from '../../lib/library.ts'
+import { useLoad } from '../../lib/useLoad.ts'
 import type { Layout, Settings, Theme } from '../../lib/models.ts'
 import { CustomLimit, SPEED_PRESETS } from '../downloads/transferUi.tsx'
 
@@ -21,6 +24,15 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
   const [error, setError] = useState('')
   const [customLimit, setCustomLimit] = useState(false)
   const [forgetSessions, setForgetSessions] = useState(false)
+  const [setup, setSetup] = useState(false)
+  const { data: handoffStatus, reload: reloadHandoff } = useLoad(handoff.status)
+  const linked = handoffStatus?.browsers.filter((browser) => browser.connected) ?? []
+  const extensionSeen = handoffStatus?.extensionSeen || localStorage.getItem(EXTENSION_SEEN_KEY) === '1'
+  const handoffSummary = linked.length === 0
+    ? 'Take over downloads that only work in your browser.'
+    : extensionSeen
+      ? `Connected to ${browserNames(linked)}.`
+      : `Connected to ${browserNames(linked)}. Add the extension to finish.`
   async function update(action: () => Promise<void>) {
     setBusy(true)
     setError('')
@@ -103,6 +115,14 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
       <section className="settings-section" aria-labelledby="browser-heading">
         <h2 id="browser-heading">Browser handoff</h2>
         <div className="group">
+          {handoffStatus && (
+            <div className="settings-row">
+              <div><label>Browser downloads</label><p>{handoffSummary}</p></div>
+              <button className="button" type="button" onClick={() => setSetup(true)}>
+                {linked.length > 0 && extensionSeen ? 'Set up again' : 'Set up…'}
+              </button>
+            </div>
+          )}
           <div className="settings-row">
             <div><label>Remember browser sessions</label><p>Saves the file URL, its cookies, and the browser user agent — encrypted with Windows for your account — so repeats can download without opening the browser.</p></div>
             <Toggle label="Remember browser sessions" checked={settings.rememberSessions} disabled={busy}
@@ -111,9 +131,6 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
           <div className="settings-row">
             <div><label>Forget saved sessions</label><p>Deletes every saved browser session. Turning off remembering removes them too.</p></div>
             <button className="button" type="button" disabled={busy} onClick={() => setForgetSessions(true)}>Forget sessions</button>
-          </div>
-          <div className="settings-row">
-            <p className="muted">To track a download from a site that needs a browser, install the optional Stow companion for Chrome, Edge, or Brave. See the setup steps in the README.</p>
           </div>
         </div>
       </section>
@@ -144,6 +161,7 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
         <h2>About</h2>
         <div className="group"><div className="settings-row"><p className="muted">Stow {version}</p></div></div>
       </section>}
+      {setup && <HandoffSetup onClose={() => { setSetup(false); void reloadHandoff() }} />}
       {forgetSessions && (
         <Confirm title="Forget saved sessions?" action="Forget sessions" danger
           onClose={() => setForgetSessions(false)}
