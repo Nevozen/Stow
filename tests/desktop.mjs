@@ -142,6 +142,17 @@ async function click(app, label, defer = false) {
   })()`), label)
 }
 
+async function clickSegment(app, label) {
+  await waitFor(() => app.evaluate(`(() => {
+    const control = [...document.querySelectorAll('[role="radiogroup"][aria-label="Filter downloads"] button')].find(
+      (node) => node.checkVisibility() && node.textContent.trim().split(' ')[0] === ${JSON.stringify(label)}
+    )
+    if (!control) return false
+    control.click()
+    return true
+  })()`), label)
+}
+
 async function fill(app, selector, value) {
   await waitFor(() => app.evaluate(`(() => {
     const input = document.querySelector(${JSON.stringify(selector)})
@@ -402,8 +413,14 @@ test('browser handoff asks in Stow, tracks real bytes, and keeps the file in its
     await writeFile(path, payload)
     assert.equal(await native.ask({ type: 'update', outcome: 'complete', paused: false, received: payload.length,
       total: payload.length, size: payload.length, path: await realpath(path) }), 'done')
-    await click(app, 'Completed')
+    await click(app, 'Downloads')
     await textAppears(app, '.transfer-row', 'Browser handoff')
+    await textAppears(app, '.transfer-row', filename)
+    assert.equal(await app.evaluate(`Boolean([...document.querySelectorAll('.transfer-row')].find(
+      (node) => node.textContent.includes(${JSON.stringify(filename)}))?.querySelector('.state-completed'))`), true)
+    assert.equal(await app.evaluate(`![...document.querySelectorAll('button')].some(
+      (node) => node.getAttribute('aria-label') === 'Completed')`), true)
+    await clickSegment(app, 'Completed')
     await textAppears(app, '.transfer-row', filename)
     assert.deepEqual(await readFile(path), payload)
     const [batch] = await invoke('list_batches')
@@ -412,7 +429,7 @@ test('browser handoff asks in Stow, tracks real bytes, and keeps the file in its
     app.requestClose()
     await app.waitForExit()
     app = await startDesktop(directory)
-    await click(app, 'Completed')
+    await click(app, 'Downloads')
     await textAppears(app, '.transfer-row', filename)
     assert.equal(hits, 1)
     const job = (await invoke('list_jobs')).find((job) => job.source === 'browser')
@@ -483,8 +500,12 @@ test('browser catching offers download now and add to batch without arming', asy
     await waitFor(async () => await native.ask({ type: 'poll' }) === 'release', 'takeover adoption')
     await waitFor(async () => (await invoke('list_jobs')).some((job) => job.state === 'completed' && job.filename === filename),
       'the caught download to complete')
-    await click(app, 'Completed')
+    await click(app, 'Downloads')
     await textAppears(app, '.transfer-row', filename)
+    await click(app, 'Clear completed')
+    await textAppears(app, 'dialog[open]', 'Files stay on disk and their saved links become downloadable again.')
+    await click(app, 'Remove from list')
+    await waitFor(async () => !(await invoke('list_jobs')).some((job) => job.filename === filename), 'the completed transfer to clear')
     assert.deepEqual(await readFile(join(directory, 'library', 'downloads', filename)), payload)
     assert.equal((await invoke('list_batches')).length, 0)
     await native.stop()
@@ -812,7 +833,7 @@ async function browserHandoffFixture(name, registry, exe) {
     await screenshot(app, `browser-handoff-${browserTag}`)
     await click(app, 'Download')
     await waitFor(() => app.evaluate('!document.querySelector("dialog[open]")'), 'the Stow prompt to close')
-    await click(app, 'Completed')
+    await click(app, 'Downloads')
     await textAppears(app, '.transfer-row', filename)
       .catch(async (error) => {
         const browserState = await popup.evaluate(`chrome.downloads.search({}).then((items) => items.map(
@@ -953,7 +974,7 @@ async function browserCatchFixture(name, registry, exe) {
     await screenshot(app, `browser-catch-${browserTag}`)
     await click(app, 'Download now')
     await waitFor(() => app.evaluate('!document.querySelector("dialog[open]")'), 'the catch prompt to close')
-    await click(app, 'Completed')
+    await click(app, 'Downloads')
     await textAppears(app, '.transfer-row', filename)
       .catch(async (error) => {
         const browserState = await workerConnection.evaluate(`chrome.downloads.search({}).then((items) => items.map(
@@ -1068,7 +1089,8 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     assert.deepEqual(await readFile(join(dest, completed.filename)), payload)
     assert.equal(await readFile(join(dest, 'report.zip'), 'utf8'), 'do not overwrite')
     assert.deepEqual(requests.map(({ path }) => path), ['/direct.zip'])
-    await click(app, 'Completed')
+    await click(app, 'Downloads')
+    await clickSegment(app, 'Completed')
     await textAppears(app, '.transfer-row', 'report (1).zip')
     await screenshot(app, 'completed')
     await click(app, 'Open report (1).zip')
@@ -1179,10 +1201,10 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     await call('rename_link', { id: direct.id, label: 'Renamed direct link' })
     await call('remove_link', { id: direct.id })
     assert.deepEqual(await readFile(join(dest, completed.filename)), payload)
-    await click(app, 'Completed')
+    await click(app, 'Downloads')
+    await clickSegment(app, 'Completed')
     await textAppears(app, '.transfer-row', 'Link removed')
     await unlink(join(dest, completed.filename))
-    await click(app, 'Refresh files')
     await textAppears(app, '.transfer-row', 'File missing')
     await screenshot(app, 'completed-dark')
     assert.equal((await call('list_jobs')).find(({ id }) => id === completed.id).state, 'completed')
@@ -1312,7 +1334,8 @@ test('download manager power: sort, gauge, context menus, rename/delete, grid', 
     await call('start_item', { itemId: tool.id, intent: 'start' })
     await waitFor(async () => (await call('list_jobs')).filter((entry) => entry.state === 'completed').length === 2,
       'two completed files')
-    await click(app, 'Completed')
+    await click(app, 'Downloads')
+    await clickSegment(app, 'Completed')
     await textAppears(app, '.transfer-row', 'small.zip')
 
     await contextMenu(app, 'small.zip')
@@ -1361,7 +1384,8 @@ test('download manager power: sort, gauge, context menus, rename/delete, grid', 
     await click(app, 'Settings')
     await selectOption(app, '#theme', 'dark')
     await waitFor(() => app.evaluate('document.documentElement.dataset.theme === "dark"'), 'dark theme')
-    await click(app, 'Completed')
+    await click(app, 'Downloads')
+    await clickSegment(app, 'Completed')
     await contextMenu(app, 'tool.exe')
     await screenshot(app, 'context-completed-dark')
     await click(app, 'Rename…')
@@ -1369,6 +1393,7 @@ test('download manager power: sort, gauge, context menus, rename/delete, grid', 
     await key(app, 'Escape', 27)
     await waitFor(() => app.evaluate('!document.querySelector("dialog[open]")'), 'rename dialog closed')
     await click(app, 'Downloads')
+    await clickSegment(app, 'All')
     await contextMenu(app, 'a sort')
     await delay(850)
     await screenshot(app, 'context-downloads-dark')

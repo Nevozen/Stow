@@ -1,13 +1,13 @@
 import { getVersion } from '@tauri-apps/api/app'
 import { listen } from '@tauri-apps/api/event'
-import { Archive, Download, Layers, Settings as SettingsIcon } from 'lucide-react'
+import { Download, Layers, Settings as SettingsIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Confirm } from '../components/Confirm.tsx'
 import { BatchView } from '../features/batches/BatchView.tsx'
 import { HandoffOffer, HandoffSetup } from '../features/browser/HandoffSetup.tsx'
 import { Overview } from '../features/batches/Overview.tsx'
 import { BrowserOffer } from '../features/downloads/BrowserHandoff.tsx'
-import { TransferPages } from '../features/downloads/TransferPages.tsx'
+import { DownloadsPage } from '../features/downloads/DownloadsPage.tsx'
 import { Preferences } from '../features/settings/Preferences.tsx'
 import { handoff, OFFER_KEY } from '../lib/handoff.ts'
 import { library } from '../lib/library.ts'
@@ -15,7 +15,7 @@ import { nonterminal, transfers } from '../lib/transfers.ts'
 import type { BrowserPrompt } from '../lib/transfers.ts'
 import { useLoad } from '../lib/useLoad.ts'
 
-type Page = { type: 'overview' | 'settings' | 'downloads' | 'completed' } | { type: 'batch'; id: string; rename: boolean }
+type Page = { type: 'overview' | 'settings' | 'downloads' } | { type: 'batch'; id: string; rename: boolean }
 
 export function App() {
   const [page, setPage] = useState<Page>({ type: 'overview' })
@@ -95,7 +95,7 @@ export function App() {
 
   function go(to: Page) {
     pane.current?.scrollTo(0, 0)
-    if (to.type === 'downloads' || to.type === 'completed') void refreshJobs()
+    if (to.type === 'downloads') void refreshJobs()
     setPage(to)
   }
 
@@ -115,9 +115,6 @@ export function App() {
           <button type="button" className="nav-item" aria-label="Downloads" title="Downloads" aria-current={page.type === 'downloads' ? 'page' : undefined} onClick={() => go({ type: 'downloads' })}>
             <Download size={19} aria-hidden="true" />
             {activeCount > 0 && <span className="nav-count" aria-hidden="true">{activeCount}</span>}
-          </button>
-          <button type="button" className="nav-item" aria-label="Completed" title="Completed" aria-current={page.type === 'completed' ? 'page' : undefined} onClick={() => go({ type: 'completed' })}>
-            <Archive size={19} aria-hidden="true" />
           </button>
         </nav>
         <nav className="bottom-nav" aria-label="Preferences">
@@ -146,9 +143,8 @@ export function App() {
             onRememberSessions={async (value) => setSettings(await library.updateRememberSessions(value))}
             onCatchDownloads={async (value) => setSettings(await library.updateCatchDownloads(value))}
             onForgetSessions={async () => { await library.forgetSessions() }} />
-        ) : page.type === 'downloads' || page.type === 'completed' ? (
-          <TransferPages key={page.type} completedPage={page.type === 'completed'} jobs={jobs} error={transferError}
-            refresh={refreshJobs} settings={settings}
+        ) : page.type === 'downloads' ? (
+          <DownloadsPage jobs={jobs} error={transferError} refresh={refreshJobs} settings={settings}
             onSpeedLimit={async (value) => setSettings(await transfers.updateSpeedLimit(value))} />
         ) : (
           <Overview completions={completions} open={(id, rename = false) => go({ type: 'batch', id, rename })}

@@ -222,6 +222,7 @@ h2 { font-size: 16px; font-weight: 600; }
 .dot.downloading { --dot: var(--primary); }
 .dot.queued { --dot: var(--muted); }
 .dot.paused { --dot: var(--warning); }
+.dot.completed { --dot: var(--success); }
 .dot.stopped { --dot: var(--danger); }
 
 .empty {
