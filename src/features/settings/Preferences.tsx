@@ -7,9 +7,10 @@ import { browserNames, EXTENSION_SEEN_KEY, handoff } from '../../lib/handoff.ts'
 import { faultMessage } from '../../lib/library.ts'
 import { useLoad } from '../../lib/useLoad.ts'
 import type { Layout, Settings, Theme } from '../../lib/models.ts'
+import type { UpdateInfo } from '../../lib/updates.ts'
 import { CustomLimit, SPEED_PRESETS } from '../downloads/transferUi.tsx'
 
-export function Preferences({ settings, version, onChange, onChooseDirectory, onConcurrency, onSpeedLimit, onConnections, onRememberSessions, onCatchDownloads, onForgetSessions }: {
+export function Preferences({ settings, version, onChange, onChooseDirectory, onConcurrency, onSpeedLimit, onConnections, onRememberSessions, onCatchDownloads, onForgetSessions, onStartWithWindows, onAutomaticUpdates, updateInfo, onOpenUpdates, onInstallUpdate }: {
   settings: Settings
   version: string
   onChange: (settings: Partial<Pick<Settings, 'theme' | 'layout'>>) => Promise<void>
@@ -20,6 +21,11 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
   onRememberSessions: (value: boolean) => Promise<void>
   onCatchDownloads: (value: boolean) => Promise<void>
   onForgetSessions: () => Promise<void>
+  onStartWithWindows: (value: boolean) => Promise<void>
+  onAutomaticUpdates: (value: boolean) => Promise<void>
+  updateInfo: UpdateInfo | null
+  onOpenUpdates: () => void
+  onInstallUpdate: () => void
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -51,8 +57,24 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
 
   return (
     <div className="settings-page">
-      <header className="page-header"><div><h1>Settings</h1><p>Download and appearance preferences.</p></div></header>
+      <header className="page-header"><div><h1>Settings</h1><p>App, download, and appearance preferences.</p></div></header>
       {error && <p className="error" role="alert">{error}</p>}
+      <section className="settings-section" aria-labelledby="app-heading">
+        <h2 id="app-heading">App</h2>
+        <div className="group">
+          <div className="settings-row">
+            <div><label>Start with Windows</label><p>Open Stow in the notification area when you sign in to Windows.</p></div>
+            <Toggle label="Start with Windows" checked={settings.startWithWindows} disabled={busy}
+              onChange={(on) => void update(() => onStartWithWindows(on))} />
+          </div>
+          <div className="settings-row">
+            <div><label>Check for updates automatically</label><p>Let Stow check GitHub for a new release about once a day.</p></div>
+            <Toggle label="Check for updates automatically" checked={settings.checkUpdates} disabled={busy}
+              onChange={(on) => void update(() => onAutomaticUpdates(on))} />
+          </div>
+        </div>
+        <p className="group-note">Closing the window keeps Stow running in the notification area. To quit, right-click the Stow icon there and choose Quit.</p>
+      </section>
       <section className="settings-section" aria-labelledby="downloads-heading">
         <h2 id="downloads-heading">Downloads</h2>
         <div className="group">
@@ -163,9 +185,20 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
           </div>
         </div>
       </section>
-      {version && <section className="settings-section">
-        <h2>About</h2>
-        <div className="group"><div className="settings-row"><p className="muted">Stow {version}</p></div></div>
+      {version && <section className="settings-section" aria-labelledby="about-heading">
+        <h2 id="about-heading">About</h2>
+        <div className="group">
+          <div className="settings-row">
+            <div><label>Version</label><p>Stow {version}</p></div>
+            <button className="button" type="button" onClick={onOpenUpdates}>Check for updates</button>
+          </div>
+          {updateInfo && (
+            <div className="settings-row">
+              <div><label>Update</label><p>Stow {updateInfo.version} is available</p></div>
+              <button className="button primary" type="button" onClick={onInstallUpdate}>Update now</button>
+            </div>
+          )}
+        </div>
       </section>}
       {setup && <HandoffSetup onClose={() => { setSetup(false); void reloadHandoff() }} />}
       {forgetSessions && (

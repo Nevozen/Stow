@@ -34,6 +34,9 @@ fn main() {
         "update_connections",
         "update_remember_sessions",
         "update_catch_downloads",
+        "update_start_with_windows",
+        "update_check_updates",
+        "quit_app",
         "next_batch_name",
         "forget_sessions",
         "move_job_file",
@@ -50,6 +53,8 @@ fn main() {
         "connect_browsers",
         "open_browser_for_setup",
         "reveal_extension_folder",
+        "check_for_updates",
+        "install_update",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("could not prepare Stow's desktop resources");

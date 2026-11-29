@@ -9,10 +9,12 @@ import { Overview } from '../features/batches/Overview.tsx'
 import { BrowserOffer } from '../features/downloads/BrowserHandoff.tsx'
 import { DownloadsPage } from '../features/downloads/DownloadsPage.tsx'
 import { Preferences } from '../features/settings/Preferences.tsx'
+import { UpdateDialog } from '../features/updates/UpdateDialog.tsx'
 import { handoff, OFFER_KEY } from '../lib/handoff.ts'
 import { library } from '../lib/library.ts'
 import { nonterminal, transfers } from '../lib/transfers.ts'
 import type { BrowserPrompt } from '../lib/transfers.ts'
+import type { UpdateInfo } from '../lib/updates.ts'
 import { useLoad } from '../lib/useLoad.ts'
 
 type Page = { type: 'overview' | 'settings' | 'downloads' } | { type: 'batch'; id: string; rename: boolean }
@@ -23,6 +25,8 @@ export function App() {
   const { data: settings, error, reload, setData: setSettings } = useLoad(library.settings)
   const { data: jobs, error: transferError, reload: refreshJobs } = useLoad(transfers.jobs)
   const [exitRequested, setExitRequested] = useState(false)
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null)
+  const [updateDialog, setUpdateDialog] = useState<{ initial: UpdateInfo | null; check: boolean } | null>(null)
   const [browserOffers, setBrowserOffers] = useState<BrowserPrompt[]>([])
   const [handoffStep, setHandoffStep] = useState<'offer' | 'setup'>()
   const active = jobs?.some(nonterminal) ?? false
@@ -66,7 +70,11 @@ export function App() {
 
   useEffect(() => {
     const close = listen('stow-close-requested', () => setExitRequested(true)).catch(() => undefined)
-    return () => { void close.then((unlisten) => unlisten?.()) }
+    const checkUpdates = listen('stow-check-updates', () => setUpdateDialog({ initial: null, check: true })).catch(() => undefined)
+    const updateAvailable = listen<UpdateInfo>('stow-update-available', ({ payload }) => setAvailableUpdate(payload)).catch(() => undefined)
+    return () => {
+      for (const subscription of [close, checkUpdates, updateAvailable]) void subscription.then((unlisten) => unlisten?.())
+    }
   }, [])
 
   // Stow owns its context menus; suppress the WebView's native one except in text fields.
@@ -120,6 +128,7 @@ export function App() {
         <nav className="bottom-nav" aria-label="Preferences">
           <button type="button" className="nav-item" aria-label="Settings" title="Settings" aria-current={page.type === 'settings' ? 'page' : undefined} onClick={() => go({ type: 'settings' })}>
             <SettingsIcon size={19} aria-hidden="true" />
+            {availableUpdate && <span className="nav-update" title="Update available" aria-hidden="true" />}
           </button>
         </nav>
       </aside>
@@ -142,7 +151,12 @@ export function App() {
             onConnections={async (value) => setSettings(await transfers.updateConnections(value))}
             onRememberSessions={async (value) => setSettings(await library.updateRememberSessions(value))}
             onCatchDownloads={async (value) => setSettings(await library.updateCatchDownloads(value))}
-            onForgetSessions={async () => { await library.forgetSessions() }} />
+            onForgetSessions={async () => { await library.forgetSessions() }}
+            onStartWithWindows={async (value) => setSettings(await library.updateStartWithWindows(value))}
+            onAutomaticUpdates={async (value) => setSettings(await library.updateCheckUpdates(value))}
+            updateInfo={availableUpdate}
+            onOpenUpdates={() => setUpdateDialog({ initial: null, check: true })}
+            onInstallUpdate={() => availableUpdate && setUpdateDialog({ initial: availableUpdate, check: false })} />
         ) : page.type === 'downloads' ? (
           <DownloadsPage jobs={jobs} error={transferError} refresh={refreshJobs} settings={settings}
             onSpeedLimit={async (value) => setSettings(await transfers.updateSpeedLimit(value))} />
@@ -160,7 +174,10 @@ export function App() {
         onClose={() => setBrowserOffers((offers) => offers.filter((offer) => offer.id !== browserOffers[0]?.id))}
         onTrack={async () => { go({ type: 'downloads' }); await refreshJobs() }}
         onBatch={async (id) => { go({ type: 'batch', id, rename: false }); await refreshJobs() }} />}
-      {exitRequested && <Confirm title="Stop downloads and exit?" action="Stop and exit" dismiss="Keep Stow open" danger
+      {updateDialog && !exitRequested && <UpdateDialog currentVersion={version}
+        initialUpdate={updateDialog.initial} checkOnOpen={updateDialog.check} activeDownloads={active} onUpdate={setAvailableUpdate}
+        onClose={() => setUpdateDialog(null)} />}
+      {exitRequested && <Confirm title="Stop downloads and quit?" action="Stop and quit" dismiss="Keep Stow open" danger
         onClose={() => setExitRequested(false)} onConfirm={transfers.stopAndExit}>
         <p>Queued, downloading, and paused transfers will stop. Your links and history stay saved. Retry interrupted downloads when you reopen Stow.</p>
       </Confirm>}

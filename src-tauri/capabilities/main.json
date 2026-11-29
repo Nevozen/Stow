@@ -43,6 +43,9 @@
     "allow-update-connections",
     "allow-update-remember-sessions",
     "allow-update-catch-downloads",
+    "allow-update-start-with-windows",
+    "allow-update-check-updates",
+    "allow-quit-app",
     "allow-next-batch-name",
     "allow-forget-sessions",
     "allow-move-job-file",
@@ -58,6 +61,8 @@
     "allow-browser-setup-status",
     "allow-connect-browsers",
     "allow-open-browser-for-setup",
-    "allow-reveal-extension-folder"
+    "allow-reveal-extension-folder",
+    "allow-check-for-updates",
+    "allow-install-update"
   ]
 }

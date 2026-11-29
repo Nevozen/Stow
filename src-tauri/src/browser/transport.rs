@@ -236,9 +236,8 @@ async fn conversation(
         match event {
             Some(Event::Prompt(prompt)) => {
                 let _ = app.emit_to("main", "stow-browser-prompt", prompt);
+                crate::lifecycle::show_main_window(app);
                 if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
                     let _ = window.request_user_attention(Some(UserAttentionType::Informational));
                 }
             }

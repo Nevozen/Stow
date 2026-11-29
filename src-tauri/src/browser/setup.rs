@@ -5,20 +5,20 @@
 //! cannot install the companion; it does everything around it.
 
 use std::{
-    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY, RegCloseKey, RegCreateKeyExW,
-    RegGetValueW, RegSetValueExW,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY,
 };
 
 use super::transport::ORIGINS;
-use crate::fault::{Fault, Result};
+use crate::{
+    fault::{Fault, Result},
+    registry::{read_default, write_default},
+};
 
 pub const HOST: &str = "com.nevozen.stow";
 
@@ -106,6 +106,7 @@ impl Setup {
 
     /// Isolate registry writes under `prefix` and pretend `browsers` are
     /// installed (and never launch them).
+    #[cfg(any(debug_assertions, test))]
     pub fn isolated(mut self, prefix: String, browsers: Vec<Kind>) -> Self {
         self.registry_prefix = prefix;
         self.test_browsers = Some(browsers);
@@ -184,7 +185,8 @@ impl Setup {
         self.write_manifest()?;
         let manifest = self.manifest.to_string_lossy();
         for spec in installed {
-            write_default(HKEY_CURRENT_USER, &self.host_key(spec), &manifest)?;
+            write_default(HKEY_CURRENT_USER, &self.host_key(spec), &manifest)
+                .map_err(|_| Fault::BROWSER_SETUP)?;
         }
         Ok(())
     }
@@ -239,95 +241,11 @@ impl Setup {
     }
 }
 
-fn wide(text: &str) -> Vec<u16> {
-    std::ffi::OsStr::new(text)
-        .encode_wide()
-        .chain(Some(0))
-        .collect()
-}
-
-fn read_default(root: HKEY, key: &str, view: u32) -> Option<String> {
-    let key = wide(key);
-    let mut buffer = vec![0u16; 1024];
-    let mut size = (buffer.len() * 2) as u32;
-    // SAFETY: `key` is NUL-terminated and `buffer` holds `size` bytes.
-    let status = unsafe {
-        RegGetValueW(
-            root,
-            key.as_ptr(),
-            std::ptr::null(),
-            RRF_RT_REG_SZ | view,
-            std::ptr::null_mut(),
-            buffer.as_mut_ptr().cast(),
-            &mut size,
-        )
-    };
-    if status != 0 {
-        return None;
-    }
-    let length = (size as usize / 2).saturating_sub(1);
-    Some(String::from_utf16_lossy(
-        &buffer[..length.min(buffer.len())],
-    ))
-}
-
-fn write_default(root: HKEY, key: &str, value: &str) -> Result<()> {
-    let key = wide(key);
-    let value = wide(value);
-    let mut handle: HKEY = std::ptr::null_mut();
-    // SAFETY: all strings are NUL-terminated and outlive the calls; the key
-    // handle is closed before returning.
-    unsafe {
-        if RegCreateKeyExW(
-            root,
-            key.as_ptr(),
-            0,
-            std::ptr::null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            std::ptr::null(),
-            &mut handle,
-            std::ptr::null_mut(),
-        ) != 0
-        {
-            return Err(Fault::BROWSER_SETUP);
-        }
-        let status = RegSetValueExW(
-            handle,
-            std::ptr::null(),
-            0,
-            REG_SZ,
-            value.as_ptr().cast(),
-            (value.len() * 2) as u32,
-        );
-        RegCloseKey(handle);
-        if status != 0 {
-            return Err(Fault::BROWSER_SETUP);
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use windows_sys::Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW};
+    use crate::registry::Subtree;
 
     use super::*;
-
-    struct Subtree(String);
-
-    impl Drop for Subtree {
-        fn drop(&mut self) {
-            let key = wide(self.0.trim_end_matches('\\'));
-            let parent = wide(r"Software\StowTests");
-            // SAFETY: deletes only this test's own throwaway subtree, then
-            // the shared parent if no other test still uses it.
-            unsafe {
-                RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr());
-                RegDeleteKeyW(HKEY_CURRENT_USER, parent.as_ptr());
-            }
-        }
-    }
 
     #[test]
     fn connect_registers_installed_browsers_and_refresh_follows_the_exe() {
