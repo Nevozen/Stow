@@ -46,6 +46,10 @@ Everything stays on your machine: no account, no cloud sync, no telemetry.
   Edge, or Brave: take them over in Stow, save them to a batch, or keep them in
   the browser. For sites that need a sign-in or confirmation, Stow can use the
   confirmed session and remember it encrypted with Windows DPAPI.
+- **Runs in the notification area.** Start with Windows, keep Stow running
+  when you close its window, and quit from its tray icon when you're done.
+- **Signed updates.** Stow checks GitHub releases for updates, verifies their
+  signatures, and installs them only when you choose.
 - **Light and dark themes** that can follow Windows.
 
 ## Installation
@@ -117,9 +121,10 @@ like any file with private links. Saved browser sessions are encrypted with
 Windows DPAPI for your account. You can forget one session or all of them at
 any time.
 
-Stow and its extension send nothing to any server: no account, analytics, or
-telemetry. See the [privacy policy](PRIVACY.md). More detail on the transfer
-engine, pause/resume behavior, and storage is in
+Stow and its extension have no account, analytics, or telemetry. Stow contacts
+GitHub only to check for and download updates — about once a day unless turned
+off, or when you ask it to. See the [privacy policy](PRIVACY.md). More detail
+on the transfer engine, pause/resume behavior, and storage is in
 [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Development
@@ -188,8 +193,12 @@ git push origin v0.1.0
 ```
 
 The Release workflow checks that the tag matches all three versions, runs the
-tests, builds the installer, and publishes a GitHub release with the installer
-and `SHA256SUMS.txt`.
+tests, builds the installer and signed updater artifacts, and publishes a
+GitHub release with the installer, its `.sig` signature, `latest.json`, and
+`SHA256SUMS.txt`. Publishing requires the repository secrets
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; the
+workflow stops early with a clear error if either is missing. `latest.json`
+lets installed copies of Stow verify and download newer releases.
 
 ### Tech stack
 
