@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Build and publish the Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: rustup update stable --no-self-update
+      - name: Check the tag matches the app version
+        shell: pwsh
+        run: |
+          $expected = $env:TAG.TrimStart('v')
+          $versions = [ordered]@{
+            'package.json' = (Get-Content package.json -Raw | ConvertFrom-Json).version
+            'src-tauri/tauri.conf.json' = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+            'src-tauri/Cargo.toml' = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version = "(.+)"' |
+              Select-Object -First 1).Matches[0].Groups[1].Value
+          }
+          foreach ($file in $versions.Keys) {
+            if ($versions[$file] -ne $expected) {
+              throw "$file has version $($versions[$file]), but the tag is $env:TAG"
+            }
+          }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: cargo +stable test --manifest-path src-tauri/Cargo.toml --locked
+      - run: npm run tauri build -- --ci
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $installer = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          if (-not $installer) { throw 'No installer was built.' }
+          $hash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLower()
+          "$hash  $($installer.Name)" | Set-Content -Encoding ascii SHA256SUMS.txt
+          $notes = @"
+          ## Install
+
+          Download **$($installer.Name)** below and run it. Stow installs for your Windows user only, without admin rights, and keeps your library when you upgrade.
+
+          The installer isn't code-signed yet, so Windows SmartScreen may say "Windows protected your PC". Choose **More info**, then **Run anyway**. You can check the download against ``SHA256SUMS.txt``:
+
+          ``````powershell
+          (Get-FileHash .\$($installer.Name) -Algorithm SHA256).Hash
+          ``````
+
+          Requires Windows 10 or 11 (x64). The installer adds the Microsoft Edge WebView2 Runtime if it's missing.
+          "@
+          gh release create $env:TAG $installer.FullName SHA256SUMS.txt `
+            --verify-tag --latest --title "Stow $env:TAG" --notes $notes --generate-notes
