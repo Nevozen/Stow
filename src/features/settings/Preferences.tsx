@@ -9,7 +9,7 @@ import { useLoad } from '../../lib/useLoad.ts'
 import type { Layout, Settings, Theme } from '../../lib/models.ts'
 import { CustomLimit, SPEED_PRESETS } from '../downloads/transferUi.tsx'
 
-export function Preferences({ settings, version, onChange, onChooseDirectory, onConcurrency, onSpeedLimit, onConnections, onRememberSessions, onForgetSessions }: {
+export function Preferences({ settings, version, onChange, onChooseDirectory, onConcurrency, onSpeedLimit, onConnections, onRememberSessions, onCatchDownloads, onForgetSessions }: {
   settings: Settings
   version: string
   onChange: (settings: Partial<Pick<Settings, 'theme' | 'layout'>>) => Promise<void>
@@ -18,6 +18,7 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
   onSpeedLimit: (value: number | null) => Promise<void>
   onConnections: (value: number) => Promise<void>
   onRememberSessions: (value: boolean) => Promise<void>
+  onCatchDownloads: (value: boolean) => Promise<void>
   onForgetSessions: () => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
@@ -123,6 +124,11 @@ export function Preferences({ settings, version, onChange, onChooseDirectory, on
               </button>
             </div>
           )}
+          <div className="settings-row">
+            <div><label>Catch browser downloads</label><p>Offer downloads you start in Chrome, Edge, or Brave to Stow.</p></div>
+            <Toggle label="Catch browser downloads" checked={settings.catchDownloads} disabled={busy}
+              onChange={(on) => void update(() => onCatchDownloads(on))} />
+          </div>
           <div className="settings-row">
             <div><label>Remember browser sessions</label><p>Saves the file URL, its cookies, and the browser user agent — encrypted with Windows for your account — so repeats can download without opening the browser.</p></div>
             <Toggle label="Remember browser sessions" checked={settings.rememberSessions} disabled={busy}

@@ -43,12 +43,15 @@ interface Enqueued {
 
 export interface BrowserPrompt {
   id: string
+  kind: 'handoff' | 'catch'
   label: string
   host: string
   filename: string
   totalBytes: number | null
   finished: boolean
 }
+
+export type BrowserBatchTarget = { kind: 'new'; name: string | null } | { kind: 'existing'; id: string }
 
 export const transfers = {
   jobs: () => invoke<Job[]>('list_jobs'),
@@ -73,8 +76,10 @@ export const transfers = {
   openFile: (id: string) => invoke<void>('open_downloaded_file', { id }),
   reveal: (id: string) => invoke<void>('reveal_downloaded_file', { id }),
   continueInBrowser: (itemId: string) => invoke<void>('continue_browser_download', { itemId }),
-  decideBrowser: (id: string, accept: boolean, filename?: string, priority?: Priority) =>
-    invoke<void>('decide_browser_download', { id, accept, filename: filename ?? null, priority: priority ?? null }),
+  decideBrowser: (id: string, accept: boolean, filename?: string, priority?: Priority, batch?: BrowserBatchTarget) =>
+    invoke<string | null>('decide_browser_download', {
+      id, accept, filename: filename ?? null, priority: priority ?? null, batch: batch ?? null,
+    }),
 }
 
 export const stateLabel: Record<JobState, string> = {

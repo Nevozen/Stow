@@ -14,7 +14,7 @@ use crate::{
     link::{Link, name},
 };
 
-const SCHEMA_VERSION: u32 = 5;
+const SCHEMA_VERSION: u32 = 6;
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const BATCH_COLUMNS: &str = "b.id, b.name, b.updated_at, b.thumbnail, \
     (SELECT count(*) FROM items i WHERE i.batch_id = b.id),
@@ -96,6 +96,7 @@ pub struct Settings {
     pub connections: u8,
     pub remember_sessions: bool,
     pub overview_layout: Layout,
+    pub catch_downloads: bool,
 }
 
 pub struct Library {
@@ -162,6 +163,10 @@ impl Library {
             tx.execute_batch(include_str!("../migrations/005-power.sql"))?;
             tx.pragma_update(None, "user_version", 5)?;
         }
+        if version < 6 {
+            tx.execute_batch(include_str!("../migrations/006-catch.sql"))?;
+            tx.pragma_update(None, "user_version", 6)?;
+        }
         tx.commit()?;
         Ok(Self {
             database: Mutex::new(conn),
@@ -188,7 +193,7 @@ impl Library {
     pub fn batches(&self) -> Result<Vec<Batch>> {
         let conn = self.lock()?;
         let mut query = conn.prepare(&format!(
-            "SELECT {BATCH_COLUMNS} FROM batches b ORDER BY b.updated_at DESC, b.created_at DESC, b.id"
+            "SELECT {BATCH_COLUMNS} FROM batches b WHERE b.hidden = 0 ORDER BY b.updated_at DESC, b.created_at DESC, b.id"
         ))?;
         Ok(query
             .query_map([], batch_from_row)?
@@ -196,15 +201,74 @@ impl Library {
     }
 
     pub fn create_batch(&self) -> Result<Batch> {
+        self.create_named_batch(None)
+    }
+
+    pub fn next_batch_name(&self) -> Result<String> {
+        let index: i64 = self.lock()?.query_row(
+            "SELECT next_batch_number FROM app_metadata WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(format!("Batch {index}"))
+    }
+
+    pub fn create_named_batch(&self, input: Option<&str>) -> Result<Batch> {
+        let custom = input
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(name)
+            .transpose()?
+            .map(str::to_owned);
         self.write(|tx| {
             let index: i64 = tx.query_row(
                 "UPDATE app_metadata SET next_batch_number = next_batch_number + 1 RETURNING next_batch_number - 1",
                 [],
                 |row| row.get(0),
             )?;
+            let name = custom.unwrap_or_else(|| format!("Batch {index}"));
             let id = new_id();
-            tx.execute("INSERT INTO batches (id, name) VALUES (?1, ?2)", params![id, format!("Batch {index}")])?;
+            tx.execute(
+                "INSERT INTO batches (id, name) VALUES (?1, ?2)",
+                params![id, name],
+            )?;
             batch(tx, &id)
+        })
+    }
+
+    /// Add a browser-caught direct download to the hidden inbox used only by
+    /// Download now. The inbox never appears in the batch overview and does
+    /// not consume the user-visible Batch N counter.
+    pub fn inbox_item(&self, input: &str, label: &str) -> Result<String> {
+        let link = Link::parse(input)?;
+        let label = link.label(label)?;
+        self.write(|tx| {
+            let batch_id: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM batches WHERE hidden = 1 ORDER BY created_at, id LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let batch_id = match batch_id {
+                Some(id) => id,
+                None => {
+                    let id = new_id();
+                    tx.execute(
+                        "INSERT INTO batches (id, name, hidden) VALUES (?1, 'Browser downloads', 1)",
+                        [id.clone()],
+                    )?;
+                    id
+                }
+            };
+            let id = new_id();
+            tx.execute(
+                "INSERT INTO items (id, batch_id, original_url, display_label, host, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, (SELECT coalesce(max(position), -1) + 1 FROM items WHERE batch_id = ?2))",
+                params![id, batch_id, link.original, label, link.host()],
+            )?;
+            touch(tx, &batch_id)?;
+            Ok(id)
         })
     }
 
@@ -362,6 +426,16 @@ impl Library {
                 "UPDATE settings SET theme = coalesce(?1, theme), layout = coalesce(?2, layout),
                     overview_layout = coalesce(?3, overview_layout) WHERE singleton = 1",
                 params![theme, layout, overview_layout],
+            )?;
+            settings(tx)
+        })
+    }
+
+    pub fn update_catch_downloads(&self, value: bool) -> Result<Settings> {
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE settings SET catch_downloads = ?1 WHERE singleton = 1",
+                [value],
             )?;
             settings(tx)
         })
@@ -576,7 +650,7 @@ fn touch(conn: &Connection, batch_id: &str) -> Result<()> {
 fn settings(conn: &Connection) -> Result<Settings> {
     Ok(conn.query_row(
         "SELECT theme, layout, download_directory, concurrency, speed_limit, connections,
-            remember_sessions, overview_layout FROM settings WHERE singleton = 1",
+            remember_sessions, overview_layout, catch_downloads FROM settings WHERE singleton = 1",
         [],
         |row| {
             Ok(Settings {
@@ -588,6 +662,7 @@ fn settings(conn: &Connection) -> Result<Settings> {
                 connections: row.get(5)?,
                 remember_sessions: row.get(6)?,
                 overview_layout: row.get(7)?,
+                catch_downloads: row.get(8)?,
             })
         },
     )?)
@@ -666,6 +741,7 @@ mod tests {
                 connections: 8,
                 remember_sessions: true,
                 overview_layout: Layout::Grid,
+                catch_downloads: true,
             }
         );
         assert_eq!(
@@ -740,9 +816,91 @@ mod tests {
                 connections: 8,
                 remember_sessions: true,
                 overview_layout: Layout::List,
+                catch_downloads: true,
             }
         );
         assert_eq!(library.create_batch().unwrap().name, "Batch 4");
+    }
+
+    #[test]
+    fn hidden_inbox_is_excluded_and_does_not_consume_the_batch_counter() {
+        let lib = Library::open(Path::new(":memory:")).unwrap();
+        assert_eq!(lib.next_batch_name().unwrap(), "Batch 1");
+        let named = lib.create_named_batch(Some("  Media  ")).unwrap();
+        assert_eq!(named.name, "Media");
+        assert_eq!(lib.next_batch_name().unwrap(), "Batch 2");
+        assert_eq!(lib.create_named_batch(Some("   ")).unwrap().name, "Batch 2");
+        let automatic = lib.create_named_batch(None).unwrap();
+        assert_eq!(automatic.name, "Batch 3");
+        assert_eq!(lib.next_batch_name().unwrap(), "Batch 4");
+
+        let first = lib
+            .inbox_item("https://example.test/file.zip", "file.zip")
+            .unwrap();
+        let second = lib
+            .inbox_item("https://example.test/file.zip", "file.zip")
+            .unwrap();
+        assert_ne!(first, second);
+        assert!(
+            lib.batches()
+                .unwrap()
+                .iter()
+                .all(|batch| batch.name != "Browser downloads")
+        );
+        assert_eq!(lib.next_batch_name().unwrap(), "Batch 4");
+        assert_eq!(lib.create_batch().unwrap().name, "Batch 4");
+        let conn = lib.lock().unwrap();
+        let inbox_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM batches WHERE hidden = 1 AND name = 'Browser downloads'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let item_count: i64 = conn.query_row(
+            "SELECT count(*) FROM items WHERE batch_id IN (SELECT id FROM batches WHERE hidden = 1)",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(inbox_count, 1);
+        assert_eq!(item_count, 2);
+    }
+
+    #[test]
+    fn upgrades_a_version_five_library_with_catching_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("library.sqlite3");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("../migrations/001-library.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../migrations/002-transfers.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../migrations/003-browser.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../migrations/004-speed-limit.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../migrations/005-power.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO batches(id, name) VALUES ('batch-id', 'Archives');
+             PRAGMA user_version = 5;",
+        )
+        .unwrap();
+        drop(conn);
+
+        let library = Library::open(&path).unwrap();
+        assert!(library.settings().unwrap().catch_downloads);
+        let hidden: i64 = library
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT hidden FROM batches WHERE id = 'batch-id'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hidden, 0);
+        assert_eq!(library.detail("batch-id").unwrap().batch.name, "Archives");
     }
 
     #[test]

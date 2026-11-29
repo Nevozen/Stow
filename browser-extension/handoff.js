@@ -3,14 +3,19 @@ const CONTROLS = 2
 const int = (value) => Number.isSafeInteger(value) && value >= 0
 const delay = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms))
 
-function origin(value) {
+function httpUrl(value) {
   try {
     const url = new URL(value)
-    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) return url.origin
+    if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) return url.href
   } catch {
-    // Some downloads have an empty referrer.
+    // Some downloads have an empty or non-web URL.
   }
   return undefined
+}
+
+function origin(value) {
+  const url = httpUrl(value)
+  return url ? new URL(url).origin : undefined
 }
 
 function status(item) {
@@ -53,7 +58,7 @@ export async function connectionStatus(api) {
   try {
     connection = channel(api)
     const status = await connection.ask({ type: 'status' })
-    if (['ready', 'watching', 'busy'].includes(status)) return status
+    if (['ready', 'watching', 'busy', 'catching'].includes(status)) return status
   } catch {
     // A host that is missing or cannot be started leaves the browser in charge.
   } finally {
@@ -117,6 +122,7 @@ export async function follow(api, id, wait = delay) {
       action = await connection.ask({
         type: 'transfer',
         url,
+        ...(httpUrl(current.url) ? { original: current.url } : {}),
         referrer: origin(current.referrer) ?? null,
         userAgent: navigator.userAgent,
         cookie: await cookiesFor(api, url),

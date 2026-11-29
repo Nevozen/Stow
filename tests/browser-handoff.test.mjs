@@ -60,7 +60,7 @@ test('an ordinary browser download is not read or paused when Stow is not armed'
 
 test('checking the connection sends no download metadata and does not read or pause downloads', async () => {
   for (const [reply, expected] of [
-    ['ready', 'ready'], ['watching', 'watching'], ['busy', 'busy'], ['leave', 'unavailable'],
+    ['ready', 'ready'], ['watching', 'watching'], ['busy', 'busy'], ['catching', 'catching'], ['leave', 'unavailable'],
   ]) {
     const { api, trace } = mock(() => reply)
     assert.equal(await connectionStatus(api), expected)
@@ -143,6 +143,7 @@ test('a v2 companion sends the confirmed URL with cookies and erases the browser
       case 'poll': return ++polls === 1 ? 'send' : 'release'
       case 'transfer':
         assert.equal(message.url, item.url)
+        assert.equal(message.original, item.url)
         assert.equal(message.referrer, 'https://drive.google.com')
         assert.equal(message.userAgent, navigator.userAgent)
         assert.equal(message.cookie, 'session=abc; token=xyz')
@@ -152,6 +153,7 @@ test('a v2 companion sends the confirmed URL with cookies and erases the browser
   })
   await follow(api, task.id, async () => {})
   const transfer = trace.find(({ type }) => type === 'transfer')
+  assert.equal(transfer.original, task.url)
   assert.equal(transfer.referrer, 'https://drive.google.com')
   const steps = trace.map((event) => event.type ?? event)
   assert.ok(steps.indexOf('transfer') < steps.indexOf('cancel'))

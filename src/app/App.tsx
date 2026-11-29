@@ -23,7 +23,7 @@ export function App() {
   const { data: settings, error, reload, setData: setSettings } = useLoad(library.settings)
   const { data: jobs, error: transferError, reload: refreshJobs } = useLoad(transfers.jobs)
   const [exitRequested, setExitRequested] = useState(false)
-  const [browserOffer, setBrowserOffer] = useState<BrowserPrompt>()
+  const [browserOffers, setBrowserOffers] = useState<BrowserPrompt[]>([])
   const [handoffStep, setHandoffStep] = useState<'offer' | 'setup'>()
   const active = jobs?.some(nonterminal) ?? false
   const activeCount = jobs?.filter((job) => nonterminal(job) && job.state !== 'requires_browser').length ?? 0
@@ -81,9 +81,11 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    const prompt = listen<BrowserPrompt>('stow-browser-prompt', ({ payload }) => setBrowserOffer(payload)).catch(() => undefined)
+    const prompt = listen<BrowserPrompt>('stow-browser-prompt', ({ payload }) => {
+      setBrowserOffers((offers) => offers.some((offer) => offer.id === payload.id) ? offers : [...offers, payload])
+    }).catch(() => undefined)
     const dismissed = listen<string>('stow-browser-dismissed', ({ payload }) => {
-      setBrowserOffer((offer) => offer?.id === payload ? undefined : offer)
+      setBrowserOffers((offers) => offers.filter((offer) => offer.id !== payload))
       void refreshJobs()
     }).catch(() => undefined)
     return () => {
@@ -142,6 +144,7 @@ export function App() {
             onSpeedLimit={async (value) => setSettings(await transfers.updateSpeedLimit(value))}
             onConnections={async (value) => setSettings(await transfers.updateConnections(value))}
             onRememberSessions={async (value) => setSettings(await library.updateRememberSessions(value))}
+            onCatchDownloads={async (value) => setSettings(await library.updateCatchDownloads(value))}
             onForgetSessions={async () => { await library.forgetSessions() }} />
         ) : page.type === 'downloads' || page.type === 'completed' ? (
           <TransferPages key={page.type} completedPage={page.type === 'completed'} jobs={jobs} error={transferError}
@@ -153,13 +156,14 @@ export function App() {
             onLayout={(overviewLayout) => savePreferences({ overviewLayout })} />
         )}
       </main>
-      {handoffStep === 'offer' && !browserOffer && !exitRequested && (
+      {handoffStep === 'offer' && browserOffers.length === 0 && !exitRequested && (
         <HandoffOffer onSetUp={() => setHandoffStep('setup')} onClose={() => setHandoffStep(undefined)} />
       )}
       {handoffStep === 'setup' && !exitRequested && <HandoffSetup onClose={() => setHandoffStep(undefined)} />}
-      {browserOffer && !exitRequested && <BrowserOffer key={browserOffer.id} offer={browserOffer}
-        onClose={() => setBrowserOffer(undefined)}
-        onTrack={async () => { go({ type: 'downloads' }); await refreshJobs() }} />}
+      {browserOffers[0] && !exitRequested && <BrowserOffer key={browserOffers[0].id} offer={browserOffers[0]}
+        onClose={() => setBrowserOffers((offers) => offers.filter((offer) => offer.id !== browserOffers[0]?.id))}
+        onTrack={async () => { go({ type: 'downloads' }); await refreshJobs() }}
+        onBatch={async (id) => { go({ type: 'batch', id, rename: false }); await refreshJobs() }} />}
       {exitRequested && <Confirm title="Stop downloads and exit?" action="Stop and exit" dismiss="Keep Stow open" danger
         onClose={() => setExitRequested(false)} onConfirm={transfers.stopAndExit}>
         <p>Queued, downloading, and paused transfers will stop. Your links and history stay saved. Retry interrupted downloads when you reopen Stow.</p>

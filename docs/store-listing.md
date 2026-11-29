@@ -27,16 +27,16 @@ Don't load that zip as an unpacked extension.
 
 **Summary** (132 characters max):
 
-> Hand downloads you confirm on a website over to the Stow download manager, with full speed, pause, and resume.
+> Offer browser downloads in the Stow download manager, with full speed, pause, resume, and batch saving.
 
 **Description:**
 
 > Stow Browser Handoff connects your browser to Stow, a local-first download manager for Windows.
 >
-> Some sites only release a file after you sign in or confirm in the browser. Choose "Continue in browser" on a link in Stow, confirm the download on the site, and Stow asks whether to take it over. Stow then downloads the file with its own engine (multiple connections, pause and resume, speed limit) and the browser's copy is cancelled.
+> New downloads you start can be offered to Stow: download them with Stow's engine (multiple connections, pause and resume, speed limit), save the link to a batch, or keep them in the browser. Some sites only release a file after you sign in or confirm in the browser; Stow can use that confirmed session after you approve it. A context menu item also lets you send links, images, PDFs, video, and audio to Stow.
 >
 > • Works only with the Stow desktop app on the same computer. Get it at https://github.com/Nevozen/Stow/releases/latest
-> • Acts only on a download you started from Stow in the last three minutes, and only after you confirm it in Stow
+> • Sends a download's address and cookies only after you choose Download now or Add to batch in Stow; catching can be turned off in Stow Settings
 > • Sends nothing to any server: data goes from your browser to Stow on your computer
 > • Doesn't run in private windows
 >
@@ -61,7 +61,7 @@ Don't load that zip as an unpacked extension.
 
 **Single purpose:**
 
-> Hand a download that the user confirmed on a website over to the Stow desktop app on the same computer, so Stow can download or track it.
+> Offer downloads the user starts in the browser to the Stow desktop app on the same computer, so Stow can download them, save their links in batches, or track a confirmed browser handoff.
 
 **Permission justifications:**
 
@@ -69,6 +69,7 @@ Don't load that zip as an unpacked extension.
 |---|---|
 | `downloads` | Notices a new download, pauses it while Stow asks the user, then cancels and removes the browser's copy once Stow takes over, or pauses/resumes it when Stow tracks it instead. |
 | `nativeMessaging` | The only way the extension talks to the Stow desktop app on the same computer. It sends nothing over the network. |
+| `contextMenus` | Adds the Download with Stow menu item for links, images, video, and audio, including media a site would otherwise open in the browser viewer. |
 | `cookies` | After the user chooses Download in Stow, reads the cookies for that one confirmed file address so Stow can download a signed-in file without the browser. Never read otherwise. |
 | Host permission `<all_urls>` | Downloads can come from any site, and the confirmed file's final address isn't known in advance. Needed to read that one address's cookies; the extension injects no scripts and reads no page content. |
 
@@ -76,8 +77,8 @@ Don't load that zip as an unpacked extension.
 
 **Data usage** (check these):
 
-- Authentication information (cookies for the confirmed file address)
-- Web history: only the address and origin of the confirmed download
+- Authentication information (cookies for an approved download address)
+- Web history: only the address and origin of an approved download
 
 Certify:
 

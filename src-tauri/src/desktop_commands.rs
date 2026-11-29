@@ -111,6 +111,16 @@ pub fn update_remember_sessions(state: State<'_, LibraryState>, value: bool) -> 
 }
 
 #[tauri::command(async)]
+pub fn update_catch_downloads(state: State<'_, LibraryState>, value: bool) -> Result<Settings> {
+    state.get()?.update_catch_downloads(value)
+}
+
+#[tauri::command(async)]
+pub fn next_batch_name(state: State<'_, LibraryState>) -> Result<String> {
+    state.get()?.next_batch_name()
+}
+
+#[tauri::command(async)]
 pub fn forget_sessions(state: State<'_, LibraryState>, item_id: Option<String>) -> Result<()> {
     state.get()?.forget_sessions(item_id.as_deref())
 }
