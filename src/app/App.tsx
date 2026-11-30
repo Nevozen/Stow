@@ -12,8 +12,10 @@ import { Preferences } from '../features/settings/Preferences.tsx'
 import { UpdateDialog } from '../features/updates/UpdateDialog.tsx'
 import { handoff, OFFER_KEY } from '../lib/handoff.ts'
 import { library } from '../lib/library.ts'
+import { lifecycle } from '../lib/lifecycle.ts'
 import { nonterminal, transfers } from '../lib/transfers.ts'
 import type { BrowserPrompt } from '../lib/transfers.ts'
+import { updates } from '../lib/updates.ts'
 import type { UpdateInfo } from '../lib/updates.ts'
 import { useLoad } from '../lib/useLoad.ts'
 
@@ -68,12 +70,20 @@ export function App() {
     }
   }, [active, refreshJobs])
 
+  // Stow creates this window only when it's opened, so requests from the tray
+  // or a quit can arrive before the page listens. Take them once listening.
   useEffect(() => {
-    const close = listen('stow-close-requested', () => setExitRequested(true)).catch(() => undefined)
-    const checkUpdates = listen('stow-check-updates', () => setUpdateDialog({ initial: null, check: true })).catch(() => undefined)
-    const updateAvailable = listen<UpdateInfo>('stow-update-available', ({ payload }) => setAvailableUpdate(payload)).catch(() => undefined)
+    const take = () => lifecycle.takeIntents().then((intents) => {
+      if (intents.closeRequested) setExitRequested(true)
+      if (intents.checkUpdates) setUpdateDialog({ initial: null, check: true })
+    }).catch(() => undefined)
+    const intent = listen('stow-ui-intent', () => void take()).then((unlisten) => { void take(); return unlisten }).catch(() => undefined)
+    const updateAvailable = listen<UpdateInfo>('stow-update-available', ({ payload }) => setAvailableUpdate(payload)).then((unlisten) => {
+      void updates.pending().then((update) => { if (update) setAvailableUpdate(update) }).catch(() => undefined)
+      return unlisten
+    }).catch(() => undefined)
     return () => {
-      for (const subscription of [close, checkUpdates, updateAvailable]) void subscription.then((unlisten) => unlisten?.())
+      for (const subscription of [intent, updateAvailable]) void subscription.then((unlisten) => unlisten?.())
     }
   }, [])
 
@@ -89,8 +99,13 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    const prompt = listen<BrowserPrompt>('stow-browser-prompt', ({ payload }) => {
+    const add = (payload: BrowserPrompt) => {
       setBrowserOffers((offers) => offers.some((offer) => offer.id === payload.id) ? offers : [...offers, payload])
+    }
+    const prompt = listen<BrowserPrompt>('stow-browser-prompt', ({ payload }) => add(payload)).then((unlisten) => {
+      // Prompts that opened this window arrived before it listened.
+      void transfers.browserPrompts().then((prompts) => prompts.forEach(add)).catch(() => undefined)
+      return unlisten
     }).catch(() => undefined)
     const dismissed = listen<string>('stow-browser-dismissed', ({ payload }) => {
       setBrowserOffers((offers) => offers.filter((offer) => offer.id !== payload))

@@ -76,6 +76,7 @@ export const transfers = {
   openFile: (id: string) => invoke<void>('open_downloaded_file', { id }),
   reveal: (id: string) => invoke<void>('reveal_downloaded_file', { id }),
   continueInBrowser: (itemId: string) => invoke<void>('continue_browser_download', { itemId }),
+  browserPrompts: () => invoke<BrowserPrompt[]>('browser_prompts'),
   decideBrowser: (id: string, accept: boolean, filename?: string, priority?: Priority, batch?: BrowserBatchTarget) =>
     invoke<string | null>('decide_browser_download', {
       id, accept, filename: filename ?? null, priority: priority ?? null, batch: batch ?? null,

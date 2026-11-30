@@ -13,6 +13,7 @@ export interface UpdateProgress {
 
 export const updates = {
   check: () => invoke<UpdateInfo | null>('check_for_updates'),
+  pending: () => invoke<UpdateInfo | null>('pending_update'),
   install: (onProgress: (progress: UpdateProgress) => void) => {
     const channel = new Channel<UpdateProgress>()
     channel.onmessage = onProgress

@@ -22,7 +22,7 @@ mod updates;
 use std::sync::Arc;
 
 use tauri::{
-    Emitter, Manager, WindowEvent,
+    Manager, WindowEvent,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -58,11 +58,6 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let library = commands::open_library(app);
-            if let (Ok(library), Some(window)) = (&library, app.get_webview_window("main"))
-                && let Ok(settings) = library.settings()
-            {
-                commands::apply_chrome_theme(&window, settings.theme);
-            }
             let transfers = library
                 .as_ref()
                 .map_err(|error| *error)
@@ -93,6 +88,7 @@ fn main() {
             }
             app.manage(transfer_commands::TransferState(transfers));
             app.manage(commands::LibraryState(library.clone()));
+            app.manage(lifecycle::UiState::default());
 
             let mut show_after_update = false;
             if let Ok(directory) = commands::library_directory(app) {
@@ -120,7 +116,7 @@ fn main() {
             if !background || show_after_update {
                 lifecycle::show_main_window(app.handle());
             }
-            updates::spawn_auto_checks(app.handle());
+            updates::spawn_auto_checks(app.handle(), background && !show_after_update);
             build_tray(app)?;
             Ok(())
         })
@@ -163,6 +159,7 @@ fn main() {
             desktop_commands::update_start_with_windows,
             desktop_commands::update_check_updates,
             desktop_commands::quit_app,
+            lifecycle::take_ui_intents,
             desktop_commands::next_batch_name,
             desktop_commands::forget_sessions,
             desktop_commands::move_job_file,
@@ -184,13 +181,15 @@ fn main() {
             desktop_commands::reveal_extension_folder,
             browser::continue_browser_download,
             browser::decide_browser_download,
+            browser::browser_prompts,
             updates::check_for_updates,
             updates::install_update,
+            updates::pending_update,
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                lifecycle::hide_main_window(window.app_handle());
             }
         })
         .run(context)
@@ -211,10 +210,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "tray-open" => lifecycle::show_main_window(app),
-            "tray-updates" => {
-                lifecycle::show_main_window(app);
-                let _ = app.emit_to("main", "stow-check-updates", ());
-            }
+            "tray-updates" => lifecycle::request_update_check(app),
             "tray-quit" => lifecycle::request_quit(app),
             _ => {}
         })

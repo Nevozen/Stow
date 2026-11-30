@@ -68,6 +68,12 @@ minimize button remains a normal taskbar minimize. To quit, right-click the
 Stow tray icon and choose **Quit Stow**. If transfers are still active, Stow
 shows the window and asks before stopping them.
 
+Stow's window is a WebView2 page, and WebView2 can keep rendering when only its
+window is hidden. So Stow in the tray runs without one: a launch at sign-in
+doesn't create the window until you open it (from the tray, a second launch, or
+a browser download offer), and closing the window also hides its WebView so the
+page stops rendering until you open it again.
+
 **Start with Windows** is on by default. At sign-in Windows launches Stow with
 `--background`, which keeps it in the tray instead of opening its window. The
 setting writes the current executable to Stow's per-user Run registry entry,

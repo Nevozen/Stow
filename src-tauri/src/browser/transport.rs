@@ -235,6 +235,7 @@ async fn conversation(
         let (reply, event) = bridge.message(id, request).unwrap_or((Reply::Leave, None));
         match event {
             Some(Event::Prompt(prompt)) => {
+                // A window that isn't open yet reads pending prompts once it loads.
                 let _ = app.emit_to("main", "stow-browser-prompt", prompt);
                 crate::lifecycle::show_main_window(app);
                 if let Some(window) = app.get_webview_window("main") {

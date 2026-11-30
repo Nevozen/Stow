@@ -8,7 +8,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { URL } from 'node:url'
 
@@ -63,7 +63,7 @@ async function connectDevTools(url) {
   return { send, evaluate, disconnect: () => socket.close() }
 }
 
-async function startDesktop(directory, env = {}, args = []) {
+async function startDesktop(directory, env = {}, args = [], { attach = true } = {}) {
   const port = await availablePort()
   const profile = await mkdtemp(join(directory, 'webview-'))
   const app = spawn(process.env.STOW_TEST_EXE ?? 'src-tauri/target/debug/stow.exe', args, {
@@ -91,7 +91,12 @@ async function startDesktop(directory, env = {}, args = []) {
     }
   }
 
-  try {
+  // WebView2 processes started for this copy of Stow; none exist until its window opens.
+  const webviews = () => Number(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    `@(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like '*${profile.replaceAll("'", "''")}*' }).Count`],
+  { timeout: 10000, encoding: 'utf8' }).trim())
+  const running = () => app.exitCode === null && app.signalCode === null
+  const connect = async () => { try {
     let diagnosis = 'no DevTools response'
     const targets = await waitFor(async () => {
       if (spawnError) throw spawnError
@@ -119,7 +124,8 @@ async function startDesktop(directory, env = {}, args = []) {
       requestClose: () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
         `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`], { timeout: 5000 }),
       requestQuit: () => devTools.evaluate('window.__TAURI_INTERNALS__.invoke("quit_app")').catch(() => undefined),
-      running: () => app.exitCode === null && app.signalCode === null,
+      running,
+      webviews,
       windowVisible: () => {
         const script = `Add-Type -Name User32Window -Namespace Win32 -MemberDefinition '[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; } [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr hWnd, out RECT rect); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr hWnd);'; ` +
           `$h = (Get-Process -Id ${app.pid} -ErrorAction SilentlyContinue).MainWindowHandle; ` +
@@ -138,7 +144,14 @@ async function startDesktop(directory, env = {}, args = []) {
   } catch (error) {
     await stop()
     throw error
-  }
+  } }
+  if (attach) return connect()
+  await waitFor(() => {
+    if (spawnError) throw spawnError
+    if (!running()) throw new Error(`Stow exited with code ${app.exitCode}`)
+    return app.pid !== undefined
+  }, 'Stow to start')
+  return { stop, running, webviews, attach: connect }
 }
 
 async function click(app, label, defer = false) {
@@ -175,6 +188,17 @@ async function clickDialogButton(app, label) {
     return true
   })()`), label)
 }
+
+// Every isolated copy of Stow writes its startup entry under its own throwaway key.
+const registryBefore = stowTestRegistryKeys()
+after(() => {
+  for (const key of stowTestRegistryKeys().filter((key) => !registryBefore.includes(key))) {
+    try { execFileSync('reg.exe', ['delete', ['HKCU', 'Software', 'StowTests', key].join(String.fromCharCode(92)), '/f'], { stdio: 'ignore' }) } catch { void 0 }
+  }
+  if (registryBefore.length === 0 && stowTestRegistryKeys().length === 0) {
+    try { execFileSync('reg.exe', ['delete', ['HKCU', 'Software', 'StowTests'].join(String.fromCharCode(92)), '/f'], { stdio: 'ignore' }) } catch { void 0 }
+  }
+})
 
 function stowTestRegistryKeys() {
   try {
@@ -396,30 +420,54 @@ test('background launch stays hidden and Start with Windows follows the isolated
   const directory = await mkdtemp(join(tmpdir(), 'stow-startup-'))
   const before = stowTestRegistryKeys()
   let app
+  let native
   let registryKey
   try {
-    app = await startDesktop(directory, {}, ['--background'])
-    await textAppears(app, 'h2', 'No batches yet')
-    await delay(500)
-    assert.equal(app.running(), true)
-    assert.equal(app.windowVisible(), false)
-
+    const tray = await startDesktop(directory, {}, ['--background'], { attach: false })
+    app = tray
     registryKey = await waitFor(async () => {
       const keys = stowTestRegistryKeys()
       return keys.find((key) => !before.includes(key))
     }, 'the isolated startup registry key')
     const command = await waitFor(() => startupRegistryValue(registryKey), 'the startup command')
     assert.match(command, /stow\.exe" --background$/i)
+    // In the tray Stow runs without a WebView at all, so it can't render in the background.
+    await delay(2000)
+    assert.equal(tray.running(), true)
+    assert.equal(tray.webviews(), 0)
+
+    // A browser catch opens the window, and the page picks up the prompt that opened it.
+    native = nativeMessenger(directory, 'emlcbknngipddjejmjecjlnfmihoekga')
+    assert.equal(await native.ask({ type: 'probe' }), 'match')
+    assert.equal(await native.ask({ type: 'claim', origins: ['https://files.example'] }), 'hold')
+    assert.equal(await native.ask({
+      type: 'offer', origin: 'https://files.example', filename: 'tray-catch.zip', total: 64, received: 0, finished: false, controls: 2,
+    }), 'wait')
+    app = await tray.attach()
+    assert.ok(tray.webviews() > 0)
+    await textAppears(app, 'dialog[open] h2', 'Download with Stow?')
+    await textAppears(app, 'dialog[open]', 'tray-catch.zip')
+    await click(app, 'Keep in browser')
+    assert.equal(await native.ask({ type: 'poll' }), 'leave')
+    await native.stop()
+    assert.equal(app.windowVisible(), true)
 
     await click(app, 'Settings')
     await screenshot(app, 'settings-startup')
     await click(app, 'Start with Windows')
     await waitFor(() => startupRegistryValue(registryKey) === null, 'the startup command to be removed')
 
+    // Closing to the tray hides the WebView too, so its page stops rendering.
+    app.requestClose()
+    await waitFor(() => app.evaluate('document.visibilityState === "hidden"'), 'the hidden page')
+    assert.equal(app.windowVisible(), false)
+    assert.equal(app.running(), true)
+
     // Isolated desktop builds intentionally disable single-instance.
     await app.requestQuit()
     await app.waitForExit()
   } finally {
+    await native?.stop()
     await app?.stop()
     if (registryKey) {
       try { execFileSync('reg.exe', ['delete', ['HKCU', 'Software', 'StowTests', registryKey].join(String.fromCharCode(92)), '/f'], { stdio: 'ignore' }) } catch { void 0 }
@@ -1315,6 +1363,7 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     assert.equal(app.windowVisible(), false)
     await app.requestQuit()
     await textAppears(app, 'dialog[open] h2', 'Stop downloads and quit?')
+    assert.equal(await app.evaluate('document.visibilityState'), 'visible')
     await click(app, 'Keep Stow open')
     await job(interrupted.id, (entry) => entry.state === 'downloading')
     await click(app, 'Downloads')
