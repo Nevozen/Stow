@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { connectionStatus, follow } from '../browser-extension/handoff.js'
+import { connectionStatus, follow, holdFilename } from '../browser-extension/handoff.js'
 
 const task = {
   id: 13, state: 'in_progress', danger: 'safe', paused: false, incognito: false,
@@ -237,4 +237,60 @@ test('the transfer still goes out without a cookies API or when cookies fail', a
     assert.equal(trace.find(({ type }) => type === 'transfer').cookie, '')
     assert.ok(trace.includes('erase'))
   }
+})
+
+test('a download Stow is not asking about keeps the browser file name step', () => {
+  assert.equal(holdFilename({ id: 999, filename: 'other.zip' }, () => assert.fail('suggest is the browser default')), false)
+})
+
+test('a takeover keeps the browser Save As step closed until the browser copy is cancelled', async () => {
+  let polls = 0
+  const { api, trace } = mock(({ type }) => {
+    if (type === 'poll') return ++polls === 1 ? 'send' : 'release'
+    return { probe: 'match', claim: 'hold', offer: 'wait', transfer: 'wait' }[type] ?? 'leave'
+  }, { filename: '' })
+  const following = follow(api, task.id, async () => {})
+  assert.equal(holdFilename({ id: task.id, filename: 'C:/Downloads/course.zip' }, () => trace.push('suggest')), true)
+  await following
+  const steps = trace.map((event) => event.type ?? event)
+  assert.equal(trace.find(({ type }) => type === 'offer').filename, 'course.zip')
+  assert.ok(steps.indexOf('erase') < steps.indexOf('suggest'))
+  assert.equal(steps.filter((step) => step === 'suggest').length, 1)
+})
+
+test('keeping a download in the browser lets it ask where to save after the choice', async () => {
+  const { api, trace } = mock(({ type }) => ({ probe: 'match', claim: 'hold', offer: 'wait', poll: 'leave' })[type])
+  const following = follow(api, task.id, async () => {})
+  assert.equal(holdFilename({ id: task.id, filename: 'course.zip' }, () => trace.push('suggest')), true)
+  await following
+  const steps = trace.map((event) => event.type ?? event)
+  assert.ok(steps.lastIndexOf('poll') < steps.indexOf('suggest'))
+  assert.ok(steps.indexOf('resume') < steps.indexOf('suggest'))
+  assert.equal(holdFilename({ id: task.id, filename: 'course.zip' }, () => {}), false)
+})
+
+test('a tracked browser download chooses where to save before it is followed', async () => {
+  const { api, trace } = mock(({ type }) => ({ probe: 'match', claim: 'hold', offer: 'wait', poll: 'run', update: 'done' })[type])
+  const following = follow(api, task.id, async () => {})
+  holdFilename({ id: task.id, filename: 'course.zip' }, () => trace.push('suggest'))
+  await following
+  const steps = trace.map((event) => event.type ?? event)
+  assert.ok(steps.indexOf('suggest') < steps.indexOf('update'))
+})
+
+test('cancelling from Stow cancels before releasing the file name step', async () => {
+  const { api, trace } = mock(({ type }) => ({ probe: 'match', claim: 'hold', offer: 'wait', poll: 'cancel', update: 'done' })[type])
+  const following = follow(api, task.id, async () => {})
+  holdFilename({ id: task.id, filename: 'course.zip' }, () => trace.push('suggest'))
+  await following
+  const steps = trace.map((event) => event.type ?? event)
+  assert.ok(steps.indexOf('cancel') < steps.indexOf('suggest'))
+})
+
+test('a download Stow leaves at once is released without waiting', async () => {
+  const { api, trace } = mock(() => 'leave')
+  const following = follow(api, task.id, async () => {})
+  holdFilename({ id: task.id, filename: 'course.zip' }, () => trace.push('suggest'))
+  await following
+  assert.deepEqual(trace, [{ type: 'probe' }, 'suggest', 'disconnect'])
 })

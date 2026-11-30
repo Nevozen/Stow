@@ -448,7 +448,7 @@ test('background launch stays hidden and Start with Windows follows the isolated
     await textAppears(app, 'dialog[open] h2', 'Download with Stow?')
     await textAppears(app, 'dialog[open]', 'tray-catch.zip')
     await click(app, 'Keep in browser')
-    assert.equal(await native.ask({ type: 'poll' }), 'leave')
+    await waitFor(async () => await native.ask({ type: 'poll' }) === 'leave', 'the browser to keep the download')
     await native.stop()
     assert.equal(app.windowVisible(), true)
 
@@ -894,6 +894,10 @@ test('protocol v2 hands the confirmed download to Stow with cookies, then pauses
   }
 })
 
+// A companion that was loaded a moment ago may miss download events and
+// native messages until the browser finishes registering its listeners.
+const settleCompanion = () => delay(5000)
+
 async function browserHandoffFixture(name, registry, exe) {
   const browserTag = name.toLowerCase()
   const directory = await realpath(await mkdtemp(join(tmpdir(), `stow-${browserTag}-`)))
@@ -999,6 +1003,7 @@ async function browserHandoffFixture(name, registry, exe) {
       }
     }, `the isolated ${name} profile and Stow companion`)
     page = await connectDevTools(siteTarget.webSocketDebuggerUrl)
+    await settleCompanion()
     const popupUrl = `chrome-extension://${extensionId}/popup.html`
     const popupResponse = await globalThis.fetch(`${base}/json/new?${encodeURIComponent(popupUrl)}`, { method: 'PUT' })
     assert.ok(popupResponse.ok)
@@ -1064,7 +1069,7 @@ async function browserHandoffFixture(name, registry, exe) {
   }
 }
 
-async function browserCatchFixture(name, registry, exe) {
+async function browserCatchFixture(name, registry, exe, { askWhereToSave = false } = {}) {
   const browserTag = name.toLowerCase()
   const directory = await realpath(await mkdtemp(join(tmpdir(), `stow-catch-${browserTag}-`)))
   const profile = join(directory, 'profile')
@@ -1081,7 +1086,6 @@ async function browserCatchFixture(name, registry, exe) {
   let app
   let browser
   let page
-  let workerConnection
 
   const server = httpServer((request, response) => {
     if (request.url === '/page') {
@@ -1112,7 +1116,7 @@ async function browserCatchFixture(name, registry, exe) {
     await mkdir(join(profile, 'Default'), { recursive: true })
     await mkdir(downloads)
     await writeFile(join(profile, 'Default', 'Preferences'), JSON.stringify({
-      download: { default_directory: downloads, prompt_for_download: false },
+      download: { default_directory: downloads, prompt_for_download: askWhereToSave },
     }))
     await cp('browser-extension', extension, { recursive: true })
     const handoff = join(extension, 'handoff.js')
@@ -1134,42 +1138,67 @@ async function browserCatchFixture(name, registry, exe) {
     })
     let browserError
     browser.on('error', (error) => { browserError = error })
-    const { siteTarget, workerTarget } = await waitFor(async () => {
+    const browserTargets = async () => {
+      const [port] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n')
+      return (await globalThis.fetch(`http://127.0.0.1:${port}/json/list`)).json()
+    }
+    const isCompanion = ({ url }) => url === `chrome-extension://${extensionId}/worker.js`
+    // Ask the companion's worker, starting a fresh DevTools session so the
+    // test never keeps the worker awake between steps.
+    const companion = async (expression) => {
+      const target = (await browserTargets()).find(isCompanion)
+      if (!target) return 'the companion worker is not running'
+      const connection = await connectDevTools(target.webSocketDebuggerUrl)
+      try {
+        return await connection.evaluate(expression)
+      } finally {
+        connection.disconnect()
+      }
+    }
+    const siteTarget = await waitFor(async () => {
       if (browserError) throw browserError
       if (browser.exitCode !== null) throw new Error(`${name} exited with ${browser.exitCode}`)
       try {
-        const [port] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n')
-        const targets = await (await globalThis.fetch(`http://127.0.0.1:${port}/json/list`)).json()
-        const workerTarget = targets.find(({ url }) => url === `chrome-extension://${extensionId}/worker.js`)
-        if (!workerTarget) return null
-        const siteTarget = targets.find(({ url, type }) => type === 'page' && url === site)
-        return siteTarget && { siteTarget, workerTarget }
+        const targets = await browserTargets()
+        return targets.some(isCompanion) && targets.find(({ url, type }) => type === 'page' && url === site)
       } catch {
         return null
       }
     }, `the isolated ${name} profile and Stow companion`)
     page = await connectDevTools(siteTarget.webSocketDebuggerUrl)
-    workerConnection = await connectDevTools(workerTarget.webSocketDebuggerUrl)
     await waitFor(() => page.evaluate('document.readyState === "complete" && Boolean(document.querySelector("#file"))'),
       'the fixture link')
+    if (askWhereToSave) {
+      // The usual case: the companion's worker is asleep and the download wakes it.
+      await waitFor(async () => !(await browserTargets()).some(isCompanion), 'the companion worker to go idle', 90_000)
+    } else {
+      await settleCompanion()
+    }
     await page.send('Runtime.evaluate', {
       expression: 'document.querySelector("#file").click()', userGesture: true,
     })
     await textAppears(app, 'dialog[open] h2', 'Download with Stow?')
       .catch(async (error) => {
-        const browserState = await workerConnection.evaluate(`chrome.downloads.search({}).then((items) => items.map(
+        const browserState = await companion(`chrome.downloads.search({}).then((items) => items.map(
           ({ state, paused, danger, bytesReceived, error, mime, url, finalUrl, filename }) =>
             ({ state, paused, danger, bytesReceived, error, mime, url, finalUrl, filename })))`)
         throw new Error(`${error.message} (${name}: ${JSON.stringify(browserState)}; requests ${requests}; page ${await page.evaluate("location.href").catch(() => "unavailable")})`, { cause: error })
       })
     await textAppears(app, 'dialog[open]', filename)
+    if (askWhereToSave) {
+      // The browser asks where to save only after choosing the target file;
+      // while Stow asks, that step stays held so no Save As dialog opens.
+      await delay(1000)
+      assert.deepEqual(await companion('chrome.downloads.search({}).then((items) => items.map(({ filename }) => filename))'), [''],
+        `${name} reached its Save As step while Stow was asking`)
+    }
     await screenshot(app, `browser-catch-${browserTag}`)
     await click(app, 'Download now')
     await waitFor(() => app.evaluate('!document.querySelector("dialog[open]")'), 'the catch prompt to close')
     await click(app, 'Downloads')
     await textAppears(app, '.transfer-row', filename)
       .catch(async (error) => {
-        const browserState = await workerConnection.evaluate(`chrome.downloads.search({}).then((items) => items.map(
+        const browserState = await companion(`chrome.downloads.search({}).then((items) => items.map(
           ({ state, paused, danger, bytesReceived, error }) => ({ state, paused, danger, bytesReceived, error })))`).catch(() => 'unavailable')
         const jobs = await app.evaluate(`window.__TAURI_INTERNALS__.invoke('list_jobs').catch((error) => String(error))`)
         const pageText = await app.evaluate(`document.body.innerText`)
@@ -1179,7 +1208,6 @@ async function browserCatchFixture(name, registry, exe) {
     assert.equal(requests, 2, 'one browser attempt, then one Stow takeover')
     await waitFor(async () => !(await readdir(downloads)).includes(filename), `the cancelled ${name} copy to disappear`)
   } finally {
-    workerConnection?.disconnect()
     page?.disconnect()
     if (browser?.pid && browser.exitCode === null && browser.signalCode === null) {
       const exited = once(browser, 'exit')
@@ -1202,6 +1230,8 @@ for (const [name, registry, exe] of [
     () => browserHandoffFixture(name, registry, exe))
   test(`${name} catches a plain attachment without arming`, { skip: !exe },
     () => browserCatchFixture(name, registry, exe))
+  test(`${name} keeps its Save As dialog closed while Stow asks`, { skip: !exe },
+    () => browserCatchFixture(name, registry, exe, { askWhereToSave: true }))
 }
 
 test('direct transfers write and resume real bytes, reject web pages and never restart silently', async () => {
