@@ -143,8 +143,19 @@ pub async fn install_update(
     Ok(())
 }
 
+#[tauri::command]
+pub fn pending_update(state: State<'_, UpdateState>) -> Option<UpdateInfo> {
+    state
+        .pending
+        .lock()
+        .ok()
+        .and_then(|pending| pending.as_ref().map(info))
+}
+
 /// Silent daily checks. Desktop tests opt out unless they provide a local endpoint.
-pub fn spawn_auto_checks(app: &AppHandle) {
+/// A launch at sign-in waits longer so the first check stays out of the way of
+/// everything else Windows is starting.
+pub fn spawn_auto_checks(app: &AppHandle, at_sign_in: bool) {
     #[cfg(debug_assertions)]
     if std::env::var_os("STOW_TEST_DATA_DIR").is_some()
         && std::env::var_os("STOW_TEST_UPDATE_URL").is_none()
@@ -153,7 +164,7 @@ pub fn spawn_auto_checks(app: &AppHandle) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(15)).await;
+        tokio::time::sleep(Duration::from_secs(if at_sign_in { 180 } else { 15 })).await;
         let mut last_success: Option<Instant> = None;
         loop {
             let enabled = app

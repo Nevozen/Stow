@@ -91,7 +91,7 @@ enum Stage {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Prompt {
+pub struct Prompt {
     id: String,
     kind: Kind,
     label: String,
@@ -875,6 +875,23 @@ impl Browser {
         }
     }
 
+    /// Prompts still waiting for a choice, for a window that opens after them.
+    fn pending_prompts(&self) -> Vec<Prompt> {
+        let now = Instant::now();
+        self.lock()
+            .map(|captures| {
+                captures
+                    .iter()
+                    .filter(|entry| now < entry.deadline)
+                    .filter_map(|entry| match &entry.stage {
+                        Stage::Offered(offer) => Some(offer.prompt.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn has_work(&self) -> bool {
         self.lock().is_ok_and(|captures| {
             captures
@@ -1133,6 +1150,15 @@ pub fn continue_browser_download(state: State<'_, BrowserState>, item_id: String
         return Err(Fault::OPEN_BROWSER);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn browser_prompts(state: State<'_, BrowserState>) -> Vec<Prompt> {
+    state
+        .0
+        .as_ref()
+        .map(|browser| browser.pending_prompts())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
