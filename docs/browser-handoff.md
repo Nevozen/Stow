@@ -106,6 +106,11 @@ then asks **Download with Stow?** with three choices:
 - **Keep in browser**: the companion resumes the browser download untouched
   and Stow forgets the offer.
 
+If the browser is set to ask where to save each file, it doesn't open its Save
+As dialog while Stow asks: the companion holds the browser's file name step
+until you choose. **Download now** and **Add to batch** cancel the browser copy
+before the dialog would open; **Keep in browser** lets the browser ask as usual.
+
 The URL, cookies, User-Agent, and referrer are sent to Stow only after you
 choose **Download now** or **Add to batch**. Finished downloads, downloads the
 companion cannot control, incognito downloads, non-HTTP(S) addresses, and
@@ -116,7 +121,8 @@ off in **Settings → Browser handoff → Catch browser downloads**; saved-link
 The extension also adds a **Download with Stow** context menu item for links,
 images, video, and audio. This is useful for PDFs and media that a site would
 otherwise open in the browser viewer: the menu starts them as a browser
-download, and the normal catch prompt takes over from there.
+download without asking where to save it, and the normal catch prompt takes
+over from there.
 
 ## Saved browser sessions
 
