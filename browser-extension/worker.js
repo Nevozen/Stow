@@ -1,10 +1,13 @@
-import { connectionStatus, follow } from './handoff.js'
+import { connectionStatus, follow, holdFilename } from './handoff.js'
 
 chrome.downloads.onCreated.addListener((download) => {
   if (!download.incognito && !download.byExtensionId) {
     void follow(chrome, download.id)
   }
 })
+
+// Keep the browser's Save As dialog closed while Stow asks what to do.
+chrome.downloads.onDeterminingFilename.addListener((download, suggest) => holdFilename(download, suggest))
 
 // Say hello once when the companion is installed or updated, so an open Stow
 // setup dialog can confirm the connection straight away.
@@ -26,7 +29,8 @@ chrome.contextMenus.onClicked.addListener((info) => {
   } catch {
     return
   }
-  void chrome.downloads.download({ url }).then((id) => {
+  // Stow takes this one, so the browser doesn't ask where to save it.
+  void chrome.downloads.download({ url, saveAs: false }).then((id) => {
     if (id !== undefined) void follow(chrome, id)
   })
 })

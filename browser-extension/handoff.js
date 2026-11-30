@@ -3,6 +3,35 @@ const CONTROLS = 2
 const int = (value) => Number.isSafeInteger(value) && value >= 0
 const delay = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms))
 
+// Downloads the companion is asking Stow about. The browser opens its Save As
+// dialog only after every extension finishes the file name step, so holding
+// that step keeps the dialog closed until the user chooses in Stow.
+const following = new Map()
+
+/** For downloads.onDeterminingFilename: true when the file name step is held. */
+export function holdFilename(download, suggest) {
+  const entry = following.get(download?.id)
+  if (!entry) return false
+  entry.suggest = suggest
+  entry.filename = download.filename
+  entry.named?.()
+  return true
+}
+
+function release(id) {
+  const entry = following.get(id)
+  following.delete(id)
+  try {
+    entry?.suggest?.()
+  } catch {
+    // The download may already be gone.
+  }
+}
+
+function baseName(path) {
+  return path?.split(/[\\/]/).pop() || ''
+}
+
 function httpUrl(value) {
   try {
     const url = new URL(value)
@@ -83,6 +112,8 @@ export async function follow(api, id, wait = delay) {
   const item = async () => (await downloads.search({ id }))[0]
   let connection
   let pausedForStow = false
+  const entry = {}
+  following.set(id, entry)
   try {
     connection = channel(api)
     if (await connection.ask({ type: 'probe' }) !== 'match') return
@@ -104,11 +135,15 @@ export async function follow(api, id, wait = delay) {
     }
     const current = await item()
     if (!current || current.state === 'interrupted' || (current.state === 'in_progress' && !current.paused)) return
+    // While its file name step is held the browser may not know the name yet.
+    if (!current.filename && entry.filename === undefined) {
+      await Promise.race([new Promise((resolve) => { entry.named = resolve }), wait(1500)])
+    }
     let action = await connection.ask({
       type: 'offer',
       controls: CONTROLS,
       origin: fileOrigin,
-      filename: current.filename?.split(/[\\/]/).pop() || '',
+      filename: baseName(current.filename) || baseName(entry.filename),
       finished: current.state === 'complete',
       ...status(current),
     })
@@ -143,11 +178,14 @@ export async function follow(api, id, wait = delay) {
 
     let cancelSent = false
     let pausedByStow = false
+    // The browser keeps this download, so let it finish choosing where to save.
+    if (action === 'run' || action === 'pause') release(id)
     while (action === 'run' || action === 'cancel' || action === 'pause') {
       if (action === 'cancel' && !cancelSent) {
         pausedForStow = false
         cancelSent = true
         await downloads.cancel(id)
+        release(id)
       } else if (action === 'run' && pausedForStow) {
         pausedForStow = false
         await downloads.resume(id).catch(() => {})
@@ -182,6 +220,7 @@ export async function follow(api, id, wait = delay) {
     // Leave the browser's normal download UI and safety checks in charge.
   } finally {
     if (pausedForStow) await downloads.resume(id).catch(() => {})
+    release(id)
     connection?.close()
   }
 }
