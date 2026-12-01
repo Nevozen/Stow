@@ -3,12 +3,12 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Confirm } from '../../components/Confirm.tsx'
 import { EmptyState, IconButton, SearchBox, SegmentedControl } from '../../components/controls.tsx'
 import type { Action } from '../../components/controls.tsx'
-import { formatSpeed } from '../../lib/format.ts'
+import { formatBytes, formatSpeed } from '../../lib/format.ts'
 import { faultMessage, library } from '../../lib/library.ts'
 import type { Settings } from '../../lib/models.ts'
 import { SORT_KEYS, sortJobs } from '../../lib/sort.ts'
 import type { SortChoice, SortKey } from '../../lib/sort.ts'
-import { itemJobs, nonterminal, transfers } from '../../lib/transfers.ts'
+import { itemJobs, keepsPart, nonterminal, transfers } from '../../lib/transfers.ts'
 import type { Job } from '../../lib/transfers.ts'
 import { BrowserFallback } from './BrowserHandoff.tsx'
 import { CompletedRow, useCompletedRows } from './CompletedRow.tsx'
@@ -25,6 +25,8 @@ type Confirmation =
   | { kind: 'clear'; count: number }
   | { kind: 'clearCompleted'; count: number }
   | { kind: 'rename'; job: Job }
+  | { kind: 'startOver'; job: Job }
+  | { kind: 'removeKept'; job: Job }
 
 const SORT_STORAGE = 'stow:downloads-sort'
 
@@ -139,7 +141,7 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
     const items: Action[] = []
     if (job.canPause) items.push({ label: 'Pause', run: () => handlers.onPause(job) })
     if (job.canResume) items.push({ label: 'Resume', run: () => handlers.onResume(job) })
-    if (handlers.canRetry(job)) items.push({ label: 'Retry', run: () => handlers.onRetry(job) })
+    if (handlers.canRetry(job)) items.push({ label: keepsPart(job) ? 'Start over' : 'Retry', run: () => handlers.onRetry(job) })
     if (job.source === 'http' && nonterminal(job)) {
       for (const { value, label } of PRIORITIES) {
         items.push({ label, checked: job.priority === value, run: () => void run(() => transfers.setPriority(job.id, value)) })
@@ -158,7 +160,10 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
     }
     if (nonterminal(job)) items.push({ label: 'Cancel download', danger: true, run: () => handlers.onCancel(job) })
     if (stopped(job)) {
-      items.push({ label: 'Remove from list', danger: true, run: () => void run(() => transfers.remove([job.id])) })
+      items.push({
+        label: 'Remove from list', danger: true,
+        run: () => keepsPart(job) ? setConfirm({ kind: 'removeKept', job }) : void run(() => transfers.remove([job.id])),
+      })
     }
     return items
   }
@@ -173,11 +178,15 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
         ? setConfirm({ kind: 'pause', job })
         : void run(() => transfers.pause(job.id)),
     onResume: (job) => void run(() => transfers.resume(job.id)),
-    onRetry: (job) => void run(async () => {
+    onRetry: (job) => keepsPart(job) ? setConfirm({ kind: 'startOver', job }) : void retry(job),
+    onCancel: (job) => setConfirm({ kind: 'cancel', job }),
+  }
+
+  async function retry(job: Job) {
+    await run(async () => {
       const result = await transfers.start(job.itemId!, 'retry')
       if (!result.started) setNotice('This link is no longer eligible for retry.')
-    }),
-    onCancel: (job) => setConfirm({ kind: 'cancel', job }),
+    })
   }
 
   async function applyLimit(value: number | null) {
@@ -313,6 +322,20 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
           <p>Discard this partial download? The saved link and previous files stay in place.</p>
         </Confirm>
       )}
+      {confirm?.kind === 'startOver' && (
+        <Confirm title="Start over?" action="Start over" danger
+          onClose={() => setConfirm(undefined)}
+          onConfirm={async () => { await retry(confirm.job) }}>
+          <p>Delete the {formatBytes(confirm.job.downloadedBytes)} already downloaded of <strong>{confirm.job.label}</strong> and download it again from the beginning? Resume continues from where it stopped instead.</p>
+        </Confirm>
+      )}
+      {confirm?.kind === 'removeKept' && (
+        <Confirm title="Remove from list?" action="Remove from list" danger
+          onClose={() => setConfirm(undefined)}
+          onConfirm={async () => { await transfers.remove([confirm.job.id]); await refresh() }}>
+          <p>This also deletes the {formatBytes(confirm.job.downloadedBytes)} already downloaded of <strong>{confirm.job.label}</strong>, so it can&apos;t resume.</p>
+        </Confirm>
+      )}
       {confirm?.kind === 'pause' && (
         <PauseRestart job={confirm.job} onClose={() => setConfirm(undefined)}
           onConfirm={async () => { await transfers.pause(confirm.job.id); await refresh() }} />
@@ -333,7 +356,7 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
         <Confirm title="Remove stopped transfers?" action="Remove from list" danger
           onClose={() => setConfirm(undefined)}
           onConfirm={async () => { await transfers.remove(byState('stopped').map((job) => job.id)); await refresh() }}>
-          <p>Remove {confirm.count === 1 ? '1 stopped transfer' : `${confirm.count} stopped transfers`} from the list? Downloaded files and saved links stay in place.</p>
+          <p>Remove {confirm.count === 1 ? '1 stopped transfer' : `${confirm.count} stopped transfers`} from the list? Finished files and saved links stay in place; partly downloaded parts kept for Resume are deleted.</p>
         </Confirm>
       )}
       {confirm?.kind === 'clearCompleted' && (

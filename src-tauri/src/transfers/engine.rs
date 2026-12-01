@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     future::Future,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -15,6 +15,7 @@ use reqwest::{
     header::{self, HeaderMap, HeaderValue},
     redirect,
 };
+use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, task::JoinSet};
 use url::Url;
 
@@ -37,11 +38,37 @@ const SEGMENT_MIN_PART: u64 = 1024 * 1024;
 const STEAL_MIN: u64 = 512 * 1024;
 const MAX_RESOLVE_HOPS: u8 = 2;
 const HTML_LIMIT: usize = 2 * 1024 * 1024;
+#[cfg(not(test))]
 const BACKOFF: [Duration; 3] = [
     Duration::from_millis(500),
     Duration::from_secs(1),
     Duration::from_secs(2),
 ];
+#[cfg(test)]
+const BACKOFF: [Duration; 3] = [Duration::from_millis(10); 3];
+
+/// A dropped or stalled transfer reconnects on its own this many times in a
+/// row, waiting longer each time (about eight minutes in all), before it
+/// fails. Any progress resets the count. Like IDM and aria2, the job keeps
+/// its downloaded bytes either way, so a later Resume continues.
+pub(crate) const RETRY_LIMIT: u8 = 12;
+#[cfg(not(test))]
+const RETRY_DELAYS: [Duration; 6] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
+#[cfg(test)]
+const RETRY_DELAYS: [Duration; 6] = [Duration::from_millis(20); 6];
+/// How often a running transfer records how far it got, so a crash or
+/// power loss still resumes from close to where it stopped.
+#[cfg(not(test))]
+const SAVE_INTERVAL: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const SAVE_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
@@ -68,13 +95,30 @@ const SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 pub struct Meter {
     progress: Progress,
     samples: VecDeque<(Instant, u64)>,
+    retry: Option<Retrying>,
+}
+
+/// A transfer waiting to reconnect after a dropped or stalled connection.
+#[derive(Clone, Copy)]
+pub struct Retrying {
+    pub attempt: u8,
+    pub limit: u8,
+    pub at: Instant,
 }
 
 impl Meter {
     pub(crate) fn new(progress: Progress) -> Self {
         let mut samples = VecDeque::new();
         samples.push_back((Instant::now(), progress.downloaded));
-        Self { progress, samples }
+        Self {
+            progress,
+            samples,
+            retry: None,
+        }
+    }
+
+    pub(crate) fn retrying(&self) -> Option<Retrying> {
+        self.retry
     }
 
     fn update(&mut self, progress: Progress) {
@@ -297,6 +341,34 @@ pub(crate) struct Request {
     pub(crate) session: Option<Arc<Session>>,
     pub(crate) connections: u8,
     pub(crate) rename: Rename,
+    /// Records resume checkpoints while the transfer runs; None for
+    /// transfers whose address may not be stored.
+    pub(crate) saver: Option<Saver>,
+}
+
+pub(crate) type Saver = Arc<dyn Fn(&Checkpoint) + Send + Sync>;
+
+/// Everything needed to resume a partial download after Stow restarts: the
+/// kept partial file, the confirmed file URL and validator, and how far each
+/// range got. Bytes are recorded only after they were flushed to disk.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
+pub(crate) struct Checkpoint {
+    pub(crate) part: PathBuf,
+    pub(crate) filename: String,
+    pub(crate) url: String,
+    pub(crate) validator: SavedValidator,
+    pub(crate) total: u64,
+    pub(crate) downloaded: u64,
+    pub(crate) sparse: bool,
+    /// start, end, position of every range of a segmented download.
+    pub(crate) segments: Option<Vec<[u64; 3]>>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub(crate) enum SavedValidator {
+    Etag(String),
+    LastModified(String),
 }
 
 pub struct Partial {
@@ -312,6 +384,128 @@ pub struct Partial {
 }
 
 impl Partial {
+    /// A resume checkpoint, when this partial can resume at all.
+    pub(crate) fn checkpoint(&self) -> Option<Checkpoint> {
+        if !self.progress().resumable {
+            return None;
+        }
+        let validator = self.validator.as_ref()?;
+        let text = validator.value().to_str().ok()?.to_owned();
+        let validator = match validator {
+            Validator::ETag(_) => SavedValidator::Etag(text),
+            Validator::LastModified(_) => SavedValidator::LastModified(text),
+        };
+        let (downloaded, segments) = match &self.segments {
+            Some(shared) => {
+                let table: Vec<[u64; 3]> = shared
+                    .lock()
+                    .iter()
+                    .map(|segment| [segment.start, segment.end, segment.position])
+                    .collect();
+                let downloaded = table
+                    .iter()
+                    .map(|[start, _, position]| position - start)
+                    .sum();
+                (downloaded, Some(table))
+            }
+            None => (self.downloaded, None),
+        };
+        Some(Checkpoint {
+            part: self.output.part_path().to_owned(),
+            filename: self.output.filename().to_owned(),
+            url: self.url.to_string(),
+            validator,
+            total: self.total?,
+            downloaded,
+            sparse: self.output.sparse(),
+            segments,
+        })
+    }
+
+    /// Reopen a partial file from its checkpoint. Bytes past the recorded
+    /// progress are dropped; a missing or resized file can't resume.
+    pub(crate) fn restore(root: &Path, checkpoint: &Checkpoint) -> Result<Self> {
+        let output = Output::reopen(
+            root,
+            &checkpoint.part,
+            &checkpoint.filename,
+            checkpoint.sparse,
+        )?;
+        let url = Url::parse(&checkpoint.url).map_err(|_| Fault::PARTIAL_MISSING)?;
+        let validator = match &checkpoint.validator {
+            SavedValidator::Etag(value) => HeaderValue::from_str(value).map(Validator::ETag),
+            SavedValidator::LastModified(value) => {
+                HeaderValue::from_str(value).map(Validator::LastModified)
+            }
+        }
+        .map_err(|_| Fault::PARTIAL_MISSING)?;
+        let total = checkpoint.total;
+        let length = output.len()?;
+        let (segments, downloaded) = match &checkpoint.segments {
+            Some(table) => {
+                let valid = length == total
+                    && !table.is_empty()
+                    && table.iter().all(|&[start, end, position]| {
+                        start <= position && position <= end && end <= total
+                    });
+                if !valid {
+                    return Err(Fault::PARTIAL_MISSING);
+                }
+                let downloaded = table
+                    .iter()
+                    .map(|[start, _, position]| position - start)
+                    .sum();
+                let shared = Segments {
+                    table: Mutex::new(
+                        table
+                            .iter()
+                            .map(|&[start, end, position]| Segment {
+                                start,
+                                end,
+                                position,
+                                held: false,
+                            })
+                            .collect(),
+                    ),
+                    file: output.handle()?,
+                    downloaded: AtomicU64::new(downloaded),
+                    total,
+                };
+                (Some(Arc::new(shared)), downloaded)
+            }
+            None => {
+                let downloaded = checkpoint.downloaded;
+                if downloaded == 0 || downloaded >= total || length < downloaded {
+                    return Err(Fault::PARTIAL_MISSING);
+                }
+                output.truncate(downloaded)?;
+                (None, downloaded)
+            }
+        };
+        Ok(Self {
+            segments,
+            output,
+            downloaded,
+            total: Some(total),
+            validator: Some(validator),
+            url,
+            rename: None,
+        })
+    }
+
+    /// Keep the partial file on disk for a later resume.
+    pub(crate) fn retain(&mut self) {
+        self.output.retain();
+    }
+
+    /// Flush written bytes to disk before recording a checkpoint.
+    pub(crate) fn sync(&self) -> Result<()> {
+        self.output
+            .handle()?
+            .sync_data()
+            .map_err(|_| Fault::STORAGE)
+    }
+
     fn downloaded_total(&self) -> u64 {
         self.segments
             .as_ref()
@@ -359,8 +553,58 @@ pub enum Outcome {
     Published(Result<Published>),
     Paused(Partial),
     Restart,
-    Stopped,
-    Error(Fault),
+    /// Stopped by a signal, with the partial when it can resume.
+    Stopped(Option<Partial>),
+    /// Failed, with the partial when it can still resume.
+    Error(Fault, Option<Partial>),
+}
+
+/// Faults a reconnect may fix: the connection dropped, stalled, or the
+/// server was briefly unavailable.
+fn transient(fault: Fault) -> bool {
+    fault == Fault::NETWORK || fault == Fault::SERVER_BUSY || fault == Fault::INCOMPLETE
+}
+
+/// Map a finished attempt to its outcome, keeping the partial file whenever
+/// its bytes are still good for a resume.
+fn conclude(result: std::result::Result<(), Flow>, partial: Option<Partial>) -> Outcome {
+    let resumable = |part: &Partial| part.progress().resumable;
+    match result {
+        Ok(()) => Outcome::Ready(partial.expect("successful transfer has an output")),
+        Err(Flow::Error(error)) => Outcome::Error(
+            error,
+            partial.filter(|part| {
+                resumable(part)
+                    && !matches!(
+                        error,
+                        Fault::RANGE_CHANGED | Fault::PARTIAL_MISSING | Fault::DIRECTORY_CHANGED
+                    )
+            }),
+        ),
+        Err(Flow::Stop(Signal::Pause)) => match partial {
+            Some(part) if resumable(&part) => Outcome::Paused(part),
+            _ => Outcome::Restart,
+        },
+        Err(Flow::Stop(_)) => Outcome::Stopped(partial.filter(resumable)),
+    }
+}
+
+/// Flush the partial and record its checkpoint on the blocking pool.
+async fn save(partial: &Partial, saver: Option<&Saver>) {
+    let Some(saver) = saver else { return };
+    let Some(checkpoint) = partial.checkpoint() else {
+        return;
+    };
+    let Ok(file) = partial.output.handle() else {
+        return;
+    };
+    let saver = Arc::clone(saver);
+    let _ = tokio::task::spawn_blocking(move || {
+        if file.sync_data().is_ok() {
+            saver(&checkpoint);
+        }
+    })
+    .await;
 }
 
 pub struct Opened {
@@ -455,6 +699,70 @@ impl HttpEngine {
         throttle: &Arc<Throttle>,
         mut signal: watch::Receiver<Signal>,
     ) -> Outcome {
+        let mut failures = 0u8;
+        let mut reached = partial.as_ref().map_or(0, Partial::downloaded_total);
+        loop {
+            let result = self
+                .attempt(&request, root, &mut partial, meter, throttle, &mut signal)
+                .await;
+            let Err(Flow::Error(error)) = result else {
+                return conclude(result, partial);
+            };
+            let downloaded = partial.as_ref().map_or(0, Partial::downloaded_total);
+            // Reconnect only when no byte is lost: nothing arrived yet, or the
+            // partial can resume. A server without resume support fails
+            // instead of silently starting over.
+            let keeps_bytes = partial
+                .as_ref()
+                .is_none_or(|part| part.progress().resumable || downloaded == 0);
+            if !transient(error) || !keeps_bytes || *signal.borrow() != Signal::Run {
+                return conclude(result, partial);
+            }
+            if downloaded > reached {
+                failures = 0;
+                reached = downloaded;
+            }
+            if failures >= RETRY_LIMIT {
+                return conclude(result, partial);
+            }
+            failures += 1;
+            if partial
+                .as_ref()
+                .is_some_and(|part| !part.progress().resumable)
+            {
+                partial = None;
+            }
+            if let Some(part) = &partial {
+                save(part, request.saver.as_ref()).await;
+            }
+            let delay = RETRY_DELAYS[usize::from(failures - 1).min(RETRY_DELAYS.len() - 1)];
+            set_retry(
+                meter,
+                Some(Retrying {
+                    attempt: failures,
+                    limit: RETRY_LIMIT,
+                    at: Instant::now() + delay,
+                }),
+            );
+            let waited = take_or_stop(tokio::time::sleep(delay), &mut signal).await;
+            set_retry(meter, None);
+            if let Err(flow) = waited {
+                return conclude(Err(flow), partial);
+            }
+        }
+    }
+
+    /// One try at the transfer: a saved browser session first when there is
+    /// one, then the link itself (or the partial's confirmed file URL).
+    async fn attempt(
+        &self,
+        request: &Request,
+        root: &Path,
+        partial: &mut Option<Partial>,
+        meter: &Arc<Mutex<Meter>>,
+        throttle: &Arc<Throttle>,
+        signal: &mut watch::Receiver<Signal>,
+    ) -> std::result::Result<(), Flow> {
         let session = request.session.as_deref();
         let mut result = None;
         // A saved browser session tries its confirmed final URL first, then
@@ -466,15 +774,7 @@ impl HttpEngine {
             && session.is_some()
         {
             match self
-                .stream(
-                    saved,
-                    root,
-                    &mut partial,
-                    &request,
-                    meter,
-                    throttle,
-                    &mut signal,
-                )
+                .stream(saved, root, partial, request, meter, throttle, signal)
                 .await
             {
                 Err(Flow::Error(Fault::BROWSER | Fault::HTTP_PERMISSION | Fault::HTTP_MISSING)) => {
@@ -483,29 +783,20 @@ impl HttpEngine {
                 other => result = Some(other),
             }
         }
-        let result = match result {
+        match result {
             Some(result) => result,
             None => {
                 self.stream(
                     &request.url,
                     root,
-                    &mut partial,
-                    &request,
+                    partial,
+                    request,
                     meter,
                     throttle,
-                    &mut signal,
+                    signal,
                 )
                 .await
             }
-        };
-        match result {
-            Ok(()) => Outcome::Ready(partial.expect("successful transfer has an output")),
-            Err(Flow::Error(error)) => Outcome::Error(error),
-            Err(Flow::Stop(Signal::Pause)) => match partial {
-                Some(part) if part.progress().resumable => Outcome::Paused(part),
-                _ => Outcome::Restart,
-            },
-            Err(Flow::Stop(_)) => Outcome::Stopped,
         }
     }
 
@@ -558,18 +849,40 @@ impl HttpEngine {
             }
             Ok(false) => {
                 let mut response = response;
-                drain(&mut response, &mut partial, meter, throttle, &mut signal).await
+                drain(
+                    &mut response,
+                    &mut partial,
+                    meter,
+                    throttle,
+                    &mut signal,
+                    request.saver.as_ref(),
+                )
+                .await
             }
             Err(flow) => Err(flow),
         };
         match result {
-            Ok(()) => Outcome::Ready(partial),
-            Err(Flow::Error(error)) => Outcome::Error(error),
-            Err(Flow::Stop(Signal::Pause)) => match partial.progress().resumable {
-                true => Outcome::Paused(partial),
-                false => Outcome::Restart,
-            },
-            Err(Flow::Stop(_)) => Outcome::Stopped,
+            // A takeover that drops mid-way reconnects like any download.
+            Err(Flow::Error(error)) if transient(error) && partial.progress().resumable => {
+                let root = partial.output.root().to_path_buf();
+                self.receive(
+                    Request {
+                        url: request.url.clone(),
+                        session_url: None,
+                        session: request.session.clone(),
+                        connections: request.connections,
+                        rename: request.rename.clone(),
+                        saver: request.saver.clone(),
+                    },
+                    &root,
+                    Some(partial),
+                    meter,
+                    throttle,
+                    signal,
+                )
+                .await
+            }
+            result => conclude(result, Some(partial)),
         }
     }
 
@@ -623,8 +936,20 @@ impl HttpEngine {
                 session,
                 &part.url,
             );
-            let response = request_or_stop(resume.send(), signal).await?;
-            validate_range(&response, &part)?;
+            let response = match request_or_stop(resume.send(), signal).await {
+                Ok(response) => response,
+                Err(flow) => {
+                    *partial = Some(part);
+                    return Err(flow);
+                }
+            };
+            if let Err(error) =
+                resume_status(&response).and_then(|()| validate_range(&response, &part))
+            {
+                // Keep the bytes unless the server proved the file changed.
+                *partial = Some(part);
+                return Err(error.into());
+            }
             Opened {
                 response,
                 partial: part,
@@ -660,6 +985,7 @@ impl HttpEngine {
                 meter,
                 throttle,
                 signal,
+                request.saver.as_ref(),
             )
             .await
         };
@@ -684,6 +1010,7 @@ impl HttpEngine {
             return Err(Fault::ENGINE.into());
         };
         shared.release_all();
+        partial.rename = Some(request.rename.clone());
         let result = self
             .drain_shared(None, &mut partial, request, meter, throttle, signal)
             .await;
@@ -720,6 +1047,7 @@ impl HttpEngine {
                 return Err(Fault::HTTP_PERMISSION.into());
             }
             StatusCode::NOT_FOUND | StatusCode::GONE => return Err(Fault::HTTP_MISSING.into()),
+            status if busy(status) => return Err(Fault::SERVER_BUSY.into()),
             _ => return Err(Fault::HTTP_STATUS.into()),
         }
         let mime = text(response.headers(), header::CONTENT_TYPE)
@@ -935,8 +1263,14 @@ impl HttpEngine {
         drop(listen);
         let mut failure = None;
         let mut forwarding = true;
+        let mut saving = tokio::time::interval(SAVE_INTERVAL);
+        saving.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        saving.tick().await;
         loop {
             tokio::select! {
+                _ = saving.tick(), if request.saver.is_some() => {
+                    save(partial, request.saver.as_ref()).await;
+                }
                 joined = set.join_next() => {
                     let Some(result) = joined else { break };
                     let flow = match result {
@@ -1077,12 +1411,7 @@ impl Worker {
                 validate_segment(&response, position, end, self.shared.total, &self.validator)
                     .map_err(SegmentFail::Flow)?;
             }
-            StatusCode::REQUEST_TIMEOUT
-            | StatusCode::TOO_MANY_REQUESTS
-            | StatusCode::INTERNAL_SERVER_ERROR
-            | StatusCode::BAD_GATEWAY
-            | StatusCode::SERVICE_UNAVAILABLE
-            | StatusCode::GATEWAY_TIMEOUT => return Err(SegmentFail::Retry),
+            status if busy(status) => return Err(SegmentFail::Retry),
             // A full 200 body means If-Range found a different file.
             StatusCode::OK if !self.validator.matches(&response) => {
                 return Err(SegmentFail::Flow(Flow::Error(Fault::RANGE_CHANGED)));
@@ -1247,11 +1576,17 @@ async fn drain(
     meter: &Mutex<Meter>,
     throttle: &Throttle,
     signal: &mut watch::Receiver<Signal>,
+    saver: Option<&Saver>,
 ) -> std::result::Result<(), Flow> {
     update(meter, part.progress());
+    let mut saved = Instant::now();
     while let Some(chunk) = request_or_stop(response.chunk(), signal).await? {
         part.write(&chunk)?;
         update(meter, part.progress());
+        if saver.is_some() && saved.elapsed() >= SAVE_INTERVAL {
+            save(part, saver).await;
+            saved = Instant::now();
+        }
         take_or_stop(throttle.take(chunk.len()), signal).await?;
     }
     if part.total.is_some_and(|total| part.downloaded != total) {
@@ -1285,6 +1620,37 @@ async fn take_or_stop(
             Err(Flow::Stop(changed.map_or(Signal::Interrupt, |value| *value)))
         }
         _ = future => Ok(()),
+    }
+}
+
+fn set_retry(meter: &Mutex<Meter>, retry: Option<Retrying>) {
+    meter
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .retry = retry;
+}
+
+/// Statuses that mean "try again shortly" rather than "this link is wrong".
+fn busy(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::REQUEST_TIMEOUT
+            | StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::INTERNAL_SERVER_ERROR
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT
+    )
+}
+
+/// What a resume request's status says before its range is checked.
+fn resume_status(response: &Response) -> Result<()> {
+    match response.status() {
+        StatusCode::PARTIAL_CONTENT => Ok(()),
+        status if busy(status) => Err(Fault::SERVER_BUSY),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Fault::HTTP_PERMISSION),
+        StatusCode::NOT_FOUND | StatusCode::GONE => Err(Fault::HTTP_MISSING),
+        _ => Err(Fault::RANGE_CHANGED),
     }
 }
 

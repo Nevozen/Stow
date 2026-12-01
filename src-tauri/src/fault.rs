@@ -101,16 +101,22 @@ impl Fault {
     );
     pub const RANGE_CHANGED: Self = Self::new(
         "range_changed",
-        "The server did not confirm the same file for resume. Retry to start over.",
+        "The server did not confirm the same file, so the downloaded part can't be reused. Start over to download it again.",
+    );
+    pub const PARTIAL_MISSING: Self = Self::new(
+        "partial_missing",
+        "The downloaded part of this file is gone. Start over to download it again.",
+    );
+    pub const SERVER_BUSY: Self = Self::new(
+        "server_busy",
+        "The server is busy or temporarily unavailable.",
     );
     pub const INCOMPLETE: Self = Self::new(
         "incomplete_file",
         "The received file did not match the server's declared size.",
     );
-    pub const INTERRUPTED: Self = Self::new(
-        "interrupted",
-        "Stow stopped before this download finished. Retry to start over.",
-    );
+    pub const INTERRUPTED: Self =
+        Self::new("interrupted", "Stow stopped before this download finished.");
     pub const JOB_STATE: Self = Self::new(
         "job_state",
         "The transfer has changed. Refresh and try again.",

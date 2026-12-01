@@ -76,6 +76,16 @@ pub fn unprotect(secret: &[u8]) -> Option<StoredSession> {
     })
 }
 
+/// Encrypt other private data for this Windows account, such as resume
+/// checkpoints that hold a download's confirmed address.
+pub fn seal(plain: &[u8]) -> Option<Vec<u8>> {
+    protect_bytes(plain)
+}
+
+pub fn unseal(secret: &[u8]) -> Option<Vec<u8>> {
+    unprotect_bytes(secret)
+}
+
 #[cfg(windows)]
 fn protect_bytes(plain: &[u8]) -> Option<Vec<u8>> {
     use windows_sys::Win32::Foundation::LocalFree;

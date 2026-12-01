@@ -1,6 +1,6 @@
 # Privacy policy
 
-Last updated: 29 November 2026
+Last updated: 1 December 2026
 
 This policy covers the Stow desktop app and the **Stow Browser Handoff**
 extension for Chrome, Microsoft Edge, and Brave. Both are made by Nevozen.
@@ -54,8 +54,15 @@ can download again without the browser. That session data is encrypted with
 Windows DPAPI for your Windows account. You can forget one session or all of
 them in Stow, or turn the setting off.
 
+To resume an unfinished download, Stow keeps the downloaded part as a
+`.stow-*.part` file in your download folder and stores a resume record with the
+file's confirmed address, encrypted with Windows DPAPI. Both are deleted when
+the download finishes, when you cancel it or start it over, or when you remove
+it from the list. For a handed-over download with **Remember browser sessions**
+off, the resume record stays in memory and is gone when Stow quits.
+
 Stow sends a saved cookie only to the host it was captured from, and contacts
-a file's host only when you start a download.
+a file's host only when you start or resume a download.
 
 ## Your choices
 

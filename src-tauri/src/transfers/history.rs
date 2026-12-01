@@ -16,7 +16,7 @@ use crate::{
 };
 
 use super::{
-    engine::{Partial, Progress, Rename, Session},
+    engine::{Checkpoint, Partial, Progress, Rename, Session},
     files::Published,
 };
 
@@ -90,6 +90,8 @@ impl JobState {
                     Paused | Completed | Failed | Canceled | Interrupted | RequiresBrowser
                 )
                 | (Paused, Queued | Canceled | Interrupted)
+                // Resuming a kept partial continues the same job.
+                | (Failed | Interrupted, Queued)
         )
     }
 }
@@ -136,6 +138,16 @@ pub struct Job {
     pub speed_bytes: Option<u64>,
     pub missing: bool,
     pub stopping: Option<Stopping>,
+    /// Set while a dropped connection waits to reconnect.
+    pub retry: Option<RetryInfo>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryInfo {
+    pub attempt: u8,
+    pub limit: u8,
+    pub in_seconds: u64,
 }
 
 impl Job {
@@ -167,6 +179,9 @@ pub struct Work {
     pub session_url: Option<String>,
     /// Share for the user-requested file name applied at publish.
     pub rename: Rename,
+    /// Whether this job's resume checkpoint may be stored. A browser takeover
+    /// with Remember browser sessions off keeps its address in memory only.
+    pub persist: bool,
 }
 
 #[derive(Serialize)]
@@ -395,6 +410,7 @@ impl Library {
                     connections,
                     session_url: None,
                     rename: Rename::default(),
+                    persist: true,
                 });
             }
             Ok(work)
@@ -498,6 +514,100 @@ impl Library {
     }
 }
 
+impl Library {
+    /// Record how far a partial download got.
+    pub(crate) fn save_resume(&self, job: &str, checkpoint: &Checkpoint) -> Result<()> {
+        let plain = serde_json::to_vec(checkpoint).map_err(|_| Fault::STORAGE)?;
+        let secret = crate::sessions::seal(&plain).ok_or(Fault::STORAGE)?;
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO download_resume(job_id, secret) VALUES (?1, ?2)
+                 ON CONFLICT(job_id) DO UPDATE SET secret = excluded.secret,
+                    saved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                params![job, secret],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn load_resume(&self, job: &str) -> Result<Option<Checkpoint>> {
+        let conn = self.lock()?;
+        let secret: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT secret FROM download_resume WHERE job_id = ?1",
+                [job],
+                |row| row.get(0),
+            )
+            .map(Some)
+            .or_else(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other),
+            })?;
+        Ok(secret
+            .and_then(|secret| crate::sessions::unseal(&secret))
+            .and_then(|plain| serde_json::from_slice(&plain).ok()))
+    }
+
+    pub(crate) fn delete_resume(&self, job: &str) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("DELETE FROM download_resume WHERE job_id = ?1", [job])?;
+            Ok(())
+        })
+    }
+
+    /// Jobs with a stored checkpoint.
+    pub(crate) fn resume_ids(&self) -> Result<HashSet<String>> {
+        let conn = self.lock()?;
+        let mut query = conn.prepare("SELECT job_id FROM download_resume")?;
+        Ok(query
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Stored checkpoints of every attempt for an item, with their folder.
+    pub(crate) fn item_resumes(&self, item: &str) -> Result<Vec<(String, PathBuf)>> {
+        let conn = self.lock()?;
+        let mut query = conn.prepare(
+            "SELECT r.job_id, j.directory FROM download_resume r
+             JOIN download_jobs j ON j.id = r.job_id WHERE j.item_id = ?1",
+        )?;
+        Ok(query
+            .query_map([item], |row| {
+                Ok((row.get(0)?, PathBuf::from(row.get::<_, String>(1)?)))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Checkpoints that can no longer resume: their job finished, was
+    /// cancelled, or is no longer the item's latest attempt.
+    pub(crate) fn stale_resumes(&self) -> Result<Vec<(String, PathBuf)>> {
+        let conn = self.lock()?;
+        let mut query = conn.prepare(
+            "SELECT r.job_id, j.directory FROM download_resume r
+             JOIN download_jobs j ON j.id = r.job_id
+             WHERE j.state NOT IN ('failed', 'interrupted')
+                OR EXISTS(SELECT 1 FROM download_jobs newer
+                          WHERE newer.item_id = j.item_id AND newer.rowid > j.rowid)",
+        )?;
+        Ok(query
+            .query_map([], |row| {
+                Ok((row.get(0)?, PathBuf::from(row.get::<_, String>(1)?)))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The item's newest attempt is this job, so resuming it is still current.
+    pub(crate) fn is_latest_attempt(&self, job: &str) -> Result<bool> {
+        let conn = self.lock()?;
+        Ok(conn.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM download_jobs newer, download_jobs j
+                WHERE j.id = ?1 AND newer.item_id = j.item_id AND newer.rowid > j.rowid)",
+            [job],
+            |row| row.get(0),
+        )?)
+    }
+}
+
 fn eligible(conn: &Connection, item: &str, intent: Intent) -> Result<bool> {
     let (active, completed, latest): (bool, bool, Option<JobState>) = conn.query_row(
         &format!(
@@ -542,5 +652,6 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         speed_bytes: None,
         missing: false,
         stopping: None,
+        retry: None,
     })
 }

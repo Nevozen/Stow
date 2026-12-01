@@ -45,20 +45,43 @@ browser. The direct engine makes
 connections without system proxy settings and does not decode compressed HTTP
 responses.
 
-Any direct transfer can pause in the same session, including queued ones. When
-the server supplies a known length, byte ranges, and a validator (a strong ETag
-or a Last-Modified date), pause keeps the partial file and resume continues
-with a range request checked against it. Otherwise pause is still available:
-the partial is discarded and resume restarts from the beginning, with a warning
-before you confirm. If the server cannot confirm the same file on resume, retry
-starts over. When a server doesn't report a total, Stow shows bytes received
-without a percentage. Pause is in-session only: after Stow exits, retry the
-interrupted attempt instead. Closing the window hides Stow in the notification
-area; quitting from the tray with work in progress asks whether to keep Stow
-open or stop and quit. Stow cleans up its partial files on cancellation or normal
-exit. A hard process termination can leave `.stow-*.part` files in the
-destination. The next launch records interrupted attempts without touching those
-files or recontacting the host; retry is explicit.
+Any direct transfer can pause, including queued ones. When the server supplies
+a known length, byte ranges, and a validator (a strong ETag or a Last-Modified
+date), the download is resumable: its partial file is kept and resume continues
+with a range request checked against that validator. Otherwise pause is still
+available: the partial is discarded and resume restarts from the beginning,
+with a warning before you confirm. When a server doesn't report a total, Stow
+shows bytes received without a percentage.
+
+### Dropped connections and resume
+
+When a connection drops, stalls for 30 seconds, or the server answers that it
+is busy (408, 429, or 5xx), Stow reconnects on its own and continues from the
+last byte it received, like IDM, FDM, and aria2. It tries up to 12 times in a
+row, waiting 2, 4, 8, 15, 30, and then 60 seconds between tries (about eight
+minutes in all); any progress resets the count. The row shows "Connection
+lost, reconnecting in …" meanwhile. A download that can't resume is never
+restarted silently: it fails instead.
+
+A resumable download that still fails, or that stops because Stow quits or the
+computer shuts down, keeps its partial file. Its row shows how much was kept,
+and **Resume** continues the same job from there, also after Stow restarts.
+**Start over** deletes the kept part and downloads again from zero; removing
+the job from the list or cancelling it deletes the part too. If the server no
+longer has the same file (its validator changed), the kept part is discarded
+rather than mixed with the new file, and the job asks you to start over.
+
+While a download runs, Stow records how far it got about every five seconds,
+after flushing those bytes to disk, so even a crash or power loss resumes from
+close to where it stopped. Partial files are named `.stow-*.part` and sit next
+to the finished files in the download folder. Their resume records (the file's
+confirmed address, its validator, and the progress of each connection) are
+encrypted with Windows DPAPI in the library. A browser takeover with **Remember
+browser sessions** off keeps its record in memory only, so it can resume until
+Stow quits. Stow never contacts a host on launch; resuming is your choice.
+
+Closing the window hides Stow in the notification area; quitting from the tray
+with work in progress asks whether to keep Stow open or stop and quit.
 
 ## Windows integration
 

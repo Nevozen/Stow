@@ -33,6 +33,9 @@ Everything stays on your machine: no account, no cloud sync, no telemetry.
   duplicates and invalid URLs before saving.
 - **Fast downloads.** Up to 16 connections per file when the server supports
   byte ranges. Finished connections take over work from slower ones.
+- **Resumes instead of failing.** Dropped connections reconnect on their own,
+  and a failed or interrupted download keeps its downloaded part so Resume
+  continues where it stopped, even after Stow or Windows restarts.
 - **Full queue control.** Pause, resume, and retry. Set High/Normal/Low
   priority, run 1–5 downloads at a time, and set a global speed limit that
   applies immediately.

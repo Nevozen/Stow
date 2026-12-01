@@ -4,20 +4,34 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempPath};
 
 use crate::{
     fault::{Fault, Result},
     link::safe_character,
 };
 
+/// A download's partial file next to its destination. It is removed when
+/// the Output drops unless `retain` was called, so a failed or interrupted
+/// transfer can keep its bytes for a later resume.
 pub struct Output {
-    partial: NamedTempFile,
+    partial: Option<NamedTempFile>,
     root: PathBuf,
     filename: String,
     sparse: bool,
+    keep: bool,
     #[cfg(windows)]
     _directory: File,
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        if self.keep
+            && let Some(partial) = self.partial.take()
+        {
+            let _ = partial.keep();
+        }
+    }
 }
 
 pub struct Published {
@@ -47,18 +61,86 @@ impl Output {
         let lease = lock_directory(root)?;
         verify_directory(root)?;
         let partial = tempfile::Builder::new()
-            .prefix(".stow-")
-            .suffix(".part")
+            .prefix(PART_PREFIX)
+            .suffix(PART_SUFFIX)
             .tempfile_in(root)
             .map_err(storage)?;
         Ok(Self {
-            partial,
+            partial: Some(partial),
             root: root.to_owned(),
             filename: safe_filename(suggested),
             sparse: false,
+            keep: false,
             #[cfg(windows)]
             _directory: lease,
         })
+    }
+
+    /// Reopen a partial file kept by an earlier attempt. Only Stow's own
+    /// `.stow-*.part` files directly inside the download folder qualify.
+    pub fn reopen(root: &Path, part: &Path, filename: &str, sparse: bool) -> Result<Self> {
+        #[cfg(windows)]
+        let lease = lock_directory(root)?;
+        verify_directory(root)?;
+        if !is_part_file(root, part) {
+            return Err(Fault::PARTIAL_MISSING);
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(part)
+            .map_err(|_| Fault::PARTIAL_MISSING)?;
+        let path = TempPath::try_from_path(part).map_err(|_| Fault::PARTIAL_MISSING)?;
+        Ok(Self {
+            partial: Some(NamedTempFile::from_parts(file, path)),
+            root: root.to_owned(),
+            filename: safe_filename(filename),
+            sparse,
+            keep: false,
+            #[cfg(windows)]
+            _directory: lease,
+        })
+    }
+
+    fn file(&self) -> &File {
+        self.partial
+            .as_ref()
+            .expect("the partial file stays open until publish")
+            .as_file()
+    }
+
+    /// Keep the partial file on disk when this Output drops.
+    pub fn retain(&mut self) {
+        self.keep = true;
+    }
+
+    pub fn part_path(&self) -> &Path {
+        self.partial
+            .as_ref()
+            .expect("the partial file stays open until publish")
+            .path()
+    }
+
+    pub fn filename(&self) -> &str {
+        &self.filename
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn sparse(&self) -> bool {
+        self.sparse
+    }
+
+    pub fn len(&self) -> Result<u64> {
+        Ok(self.file().metadata().map_err(storage)?.len())
+    }
+
+    /// Drop anything past `len`, such as bytes written after the last
+    /// checkpoint that a crash may not have flushed.
+    pub fn truncate(&self, len: u64) -> Result<()> {
+        self.file().set_len(len).map_err(storage)
     }
 
     /// Grow the partial file to the declared total up front so segmented
@@ -71,25 +153,25 @@ impl Output {
     pub fn preallocate(&mut self, len: u64) -> Result<bool> {
         #[cfg(windows)]
         {
-            if set_sparse(self.partial.as_file(), true).is_err() {
+            if set_sparse(self.file(), true).is_err() {
                 return Ok(false);
             }
             self.sparse = true;
         }
-        self.partial.as_file().set_len(len).map_err(storage)?;
+        self.file().set_len(len).map_err(storage)?;
         Ok(true)
     }
 
     /// Positional write used by segmented connections. Writes the whole
     /// buffer starting at `offset` without moving the file cursor.
     pub fn write_at(&self, offset: u64, bytes: &[u8]) -> Result<()> {
-        positional_write(self.partial.as_file(), offset, bytes)
+        positional_write(self.file(), offset, bytes)
     }
 
     /// A second handle into the partial file for concurrent writers. Callers
     /// must drop all clones before the Output itself is dropped.
     pub fn handle(&self) -> Result<File> {
-        self.partial.as_file().try_clone().map_err(storage)
+        self.file().try_clone().map_err(storage)
     }
 
     /// Replace the publish-time file name with a sanitized user request.
@@ -97,18 +179,20 @@ impl Output {
         self.filename = safe_filename(name);
     }
 
-    pub fn publish(self, bytes: u64) -> Result<Published> {
-        if self.partial.as_file().metadata().map_err(storage)?.len() != bytes {
+    pub fn publish(mut self, bytes: u64) -> Result<Published> {
+        if self.len()? != bytes {
             return Err(Fault::STORAGE);
         }
         // Every range is written by now, so clearing the flag fills no holes.
         #[cfg(windows)]
         if self.sparse {
-            let _ = set_sparse(self.partial.as_file(), false);
+            let _ = set_sparse(self.file(), false);
         }
-        self.partial.as_file().sync_all().map_err(storage)?;
+        self.file().sync_all().map_err(storage)?;
         verify_directory(&self.root)?;
-        let mut partial = self.partial;
+        // A finished file never stays behind as a partial.
+        self.keep = false;
+        let mut partial = self.partial.take().ok_or(Fault::STORAGE)?;
         for index in 0..10_000 {
             let path = self.root.join(numbered(&self.filename, index));
             match partial.persist_noclobber(&path) {
@@ -127,6 +211,25 @@ impl Output {
             }
         }
         Err(Fault::STORAGE)
+    }
+}
+
+const PART_PREFIX: &str = ".stow-";
+const PART_SUFFIX: &str = ".part";
+
+/// One of Stow's partial files directly inside `root`.
+pub fn is_part_file(root: &Path, path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(PART_PREFIX) && name.ends_with(PART_SUFFIX))
+        && is_managed_file(root, path)
+}
+
+/// Delete a kept partial file. Anything that isn't one of Stow's own
+/// partial files is left alone.
+pub fn discard_part(root: &Path, path: &Path) {
+    if is_part_file(root, path) {
+        let _ = fs::remove_file(path);
     }
 }
 
@@ -408,7 +511,7 @@ mod tests {
         let mut output = Output::create(&root, "big.bin").unwrap();
         let total = 512 * 1024 * 1024;
         assert!(output.preallocate(total).unwrap());
-        assert!(is_sparse(output.partial.as_file()));
+        assert!(is_sparse(output.file()));
         // A far-offset write into a sparse file must not zero-fill the gap.
         let started = std::time::Instant::now();
         output.write_at(total - 4096, &[7; 4096]).unwrap();

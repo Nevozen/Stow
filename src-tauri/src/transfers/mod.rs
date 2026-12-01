@@ -2,6 +2,8 @@ mod engine;
 pub mod files;
 mod history;
 #[cfg(test)]
+mod resume_tests;
+#[cfg(test)]
 pub(crate) mod testkit;
 #[cfg(test)]
 mod tests;
@@ -20,13 +22,13 @@ use crate::{
     library::{Library, Settings},
 };
 
-use engine::{Flow, HttpEngine, Meter, Outcome, Request, Signal};
+use engine::{Checkpoint, Flow, HttpEngine, Meter, Outcome, Partial, Request, Saver, Signal};
 pub(crate) use engine::{Opened, Progress, Session};
 pub(crate) use history::End;
 #[cfg(test)]
 pub use history::Source;
 use history::Work;
-pub use history::{Enqueued, Intent, Job, JobState, Preview, Priority};
+pub use history::{Enqueued, Intent, Job, JobState, Preview, Priority, RetryInfo};
 use throttle::Throttle;
 
 struct Running {
@@ -42,6 +44,22 @@ impl Running {
             .unwrap_or_else(|error| error.into_inner())
             .inspect()
     }
+
+    fn retry(&self) -> Option<RetryInfo> {
+        let retry = self
+            .meter
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retrying()?;
+        let wait = retry
+            .at
+            .saturating_duration_since(std::time::Instant::now());
+        Some(RetryInfo {
+            attempt: retry.attempt,
+            limit: retry.limit,
+            in_seconds: wait.as_millis().div_ceil(1000) as u64,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -49,6 +67,9 @@ struct Queue {
     pending: VecDeque<Work>,
     running: HashMap<String, Running>,
     paused: HashMap<String, Work>,
+    /// Failed or interrupted jobs whose partial stays in memory because their
+    /// address may not be stored. They can resume until Stow quits.
+    stalled: HashMap<String, Work>,
     closing: bool,
     failure: Option<Fault>,
 }
@@ -90,6 +111,12 @@ impl Transfers {
         engine: Result<HttpEngine>,
     ) -> Result<Arc<Self>> {
         library.reconcile_jobs()?;
+        for (id, directory) in library.stale_resumes()? {
+            if let Some(checkpoint) = library.load_resume(&id)? {
+                files::discard_part(&directory, &checkpoint.part);
+            }
+            library.delete_resume(&id)?;
+        }
         let speed_limit = library.settings()?.speed_limit;
         Ok(Arc::new(Self {
             library,
@@ -141,20 +168,14 @@ impl Transfers {
         let mut work =
             self.library
                 .enqueue(batch, ids, intent, &root, priority, settings.connections)?;
-        if settings.remember_sessions {
-            for work in &mut work {
-                if let Some(stored) = self.library.load_item_session(&work.item_id)? {
-                    let cookie_host = url::Url::parse(&stored.url)
-                        .ok()
-                        .and_then(|url| url.host_str().map(str::to_owned));
-                    work.session_url = Some(stored.url);
-                    work.session = Some(Arc::new(Session {
-                        cookie_host,
-                        cookie: stored.cookie,
-                        user_agent: stored.user_agent,
-                        referer: stored.referer,
-                    }));
-                }
+        for work in &mut work {
+            // A new attempt replaces any kept partial of an older one.
+            self.discard_item_resumes(&mut queue, &work.item_id, &work.id)?;
+            if settings.remember_sessions
+                && let Some((url, session)) = self.stored_session(&work.item_id)?
+            {
+                work.session_url = Some(url);
+                work.session = Some(session);
             }
         }
         let started = work.len();
@@ -165,6 +186,117 @@ impl Transfers {
             started,
             skipped: ids.len() - started,
             job_id,
+        })
+    }
+
+    fn stored_session(&self, item: &str) -> Result<Option<(String, Arc<Session>)>> {
+        let Some(stored) = self.library.load_item_session(item)? else {
+            return Ok(None);
+        };
+        let cookie_host = url::Url::parse(&stored.url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned));
+        let session = Arc::new(Session {
+            cookie_host,
+            cookie: stored.cookie,
+            user_agent: stored.user_agent,
+            referer: stored.referer,
+        });
+        Ok(Some((stored.url, session)))
+    }
+
+    /// Delete the kept partials of an item's other attempts.
+    fn discard_item_resumes(&self, queue: &mut Queue, item: &str, keep: &str) -> Result<()> {
+        queue
+            .stalled
+            .retain(|id, work| id == keep || work.item_id != item);
+        for (id, directory) in self.library.item_resumes(item)? {
+            if id != keep {
+                self.discard_resume(&id, &directory)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn discard_resume(&self, id: &str, directory: &std::path::Path) -> Result<()> {
+        if let Some(checkpoint) = self.library.load_resume(id)? {
+            files::discard_part(directory, &checkpoint.part);
+        }
+        self.library.delete_resume(id)
+    }
+
+    fn saver(&self, work: &Work) -> Option<Saver> {
+        if !work.persist {
+            return None;
+        }
+        let library = Arc::clone(&self.library);
+        let id = work.id.clone();
+        Some(Arc::new(move |checkpoint: &Checkpoint| {
+            let _ = library.save_resume(&id, checkpoint);
+        }))
+    }
+
+    /// Requeue a failed or interrupted job from its kept partial.
+    fn revive(&self, queue: &mut Queue, job: &Job) -> Result<()> {
+        if !matches!(job.state, JobState::Failed | JobState::Interrupted)
+            || !self.library.is_latest_attempt(&job.id)?
+        {
+            return Err(Fault::JOB_STATE);
+        }
+        let work = match queue.stalled.remove(&job.id) {
+            Some(work) => work,
+            None => {
+                let checkpoint = self.library.load_resume(&job.id)?.ok_or(Fault::JOB_STATE)?;
+                let partial = match Partial::restore(&job.directory, &checkpoint) {
+                    Ok(partial) => partial,
+                    Err(error) => {
+                        self.discard_resume(&job.id, &job.directory)?;
+                        return Err(error);
+                    }
+                };
+                self.resumed_work(job, checkpoint.url, partial)?
+            }
+        };
+        let progress = work
+            .partial
+            .as_ref()
+            .map_or_else(|| job.progress(), Partial::progress);
+        if let Err(error) = self.change(&job.id, job.state, JobState::Queued, progress, None) {
+            queue.stalled.insert(job.id.clone(), work);
+            return Err(error);
+        }
+        queue.pending.push_back(work);
+        Ok(())
+    }
+
+    fn resumed_work(&self, job: &Job, file_url: String, partial: Partial) -> Result<Work> {
+        let settings = self.library.settings()?;
+        let item_id = job.item_id.clone().unwrap_or_default();
+        let url = match job.item_id.as_deref() {
+            Some(item) => self.library.item_url(item).ok(),
+            None => None,
+        }
+        .unwrap_or(file_url);
+        let session = match job.item_id.as_deref() {
+            Some(item) if settings.remember_sessions => {
+                self.stored_session(item)?.map(|(_, session)| session)
+            }
+            _ => None,
+        };
+        let rename = engine::Rename::default();
+        *rename.lock().unwrap_or_else(|error| error.into_inner()) = job.requested_name.clone();
+        Ok(Work {
+            id: job.id.clone(),
+            item_id,
+            url,
+            directory: job.directory.clone(),
+            partial: Some(partial),
+            session,
+            priority: job.priority,
+            connections: settings.connections,
+            session_url: None,
+            rename,
+            persist: true,
         })
     }
 
@@ -262,24 +394,26 @@ impl Transfers {
         );
         let throttle = Arc::clone(&self.throttle);
         let transfers = Arc::clone(self);
-        let request = Request {
-            url: takeover.url.clone(),
-            session_url: None,
-            session: Some(Arc::clone(&session)),
-            connections: settings.connections,
-            rename: rename.clone(),
-        };
         let work = Work {
             id: id.to_owned(),
             item_id: item_id.to_owned(),
-            url: takeover.url,
+            url: takeover.url.clone(),
             directory: takeover.directory,
             partial: None,
-            session: Some(session),
+            session: Some(Arc::clone(&session)),
             priority,
             connections: settings.connections,
             session_url: None,
+            rename: rename.clone(),
+            persist: settings.remember_sessions,
+        };
+        let request = Request {
+            url: takeover.url,
+            session_url: None,
+            session: Some(session),
+            connections: settings.connections,
             rename,
+            saver: self.saver(&work),
         };
         tauri::async_runtime::spawn(async move {
             let outcome = engine
@@ -302,8 +436,16 @@ impl Transfers {
                 return Err(fault);
             }
             let mut jobs = self.library.jobs()?;
+            let resumes = self.library.resume_ids()?;
             for job in &mut jobs {
+                if matches!(job.state, JobState::Failed | JobState::Interrupted)
+                    && (queue.stalled.contains_key(&job.id) || resumes.contains(&job.id))
+                {
+                    job.can_resume = true;
+                    job.resumable = true;
+                }
                 if let Some(running) = queue.running.get(&job.id) {
+                    job.retry = running.retry();
                     let (progress, speed) = running.inspect();
                     job.downloaded_bytes = progress.downloaded;
                     job.total_bytes = progress.total;
@@ -409,6 +551,22 @@ impl Transfers {
             .filter_map(|job| queue.paused.contains_key(&job.id).then_some(job.id))
             .collect();
         let mut resumed = 0;
+        let resumes = self.library.resume_ids()?;
+        let stopped: Vec<Job> = self
+            .library
+            .jobs()?
+            .into_iter()
+            .rev()
+            .filter(|job| {
+                matches!(job.state, JobState::Failed | JobState::Interrupted)
+                    && (queue.stalled.contains_key(&job.id) || resumes.contains(&job.id))
+            })
+            .collect();
+        for job in stopped {
+            if self.revive(&mut queue, &job).is_ok() {
+                resumed += 1;
+            }
+        }
         for id in order {
             let job = self.library.job(&id)?;
             if self
@@ -436,12 +594,13 @@ impl Transfers {
             return Err(Fault::JOB_STATE);
         }
         let job = self.library.job(id)?;
-        if !queue.paused.contains_key(id) {
-            return Err(Fault::JOB_STATE);
+        if queue.paused.contains_key(id) {
+            self.change(id, JobState::Paused, JobState::Queued, job.progress(), None)?;
+            let work = queue.paused.remove(id).expect("checked paused job");
+            queue.pending.push_back(work);
+        } else {
+            self.revive(&mut queue, &job)?;
         }
-        self.change(id, JobState::Paused, JobState::Queued, job.progress(), None)?;
-        let work = queue.paused.remove(id).expect("checked paused job");
-        queue.pending.push_back(work);
         self.pump(&mut queue, self.library.settings()?.concurrency)
     }
 
@@ -496,7 +655,9 @@ impl Transfers {
             for running in queue.running.values() {
                 running.signal.send_replace(Signal::Interrupt);
             }
-            for (before, work) in queued
+            // Partials that only lived in memory can't resume after quitting.
+            queue.stalled.clear();
+            for (before, mut work) in queued
                 .drain(..)
                 .map(|work| (JobState::Queued, work))
                 .chain(paused.drain().map(|(_, work)| (JobState::Paused, work)))
@@ -505,6 +666,9 @@ impl Transfers {
                     .partial
                     .as_ref()
                     .map_or_else(Progress::default, engine::Partial::progress);
+                if let Some(partial) = work.partial.take() {
+                    self.keep(&work, partial);
+                }
                 if let Err(error) = self.change(
                     &work.id,
                     before,
@@ -657,6 +821,7 @@ impl Transfers {
     /// completed files go to the Recycle Bin; a job whose file cannot be
     /// recycled keeps its row and the call reports the error.
     pub fn remove_jobs(&self, ids: &[String], delete_files: bool) -> Result<u32> {
+        let mut queue = self.lock()?;
         let candidates = self.library.removable_jobs(ids)?;
         let mut removed = Vec::with_capacity(candidates.len());
         let mut failure = None;
@@ -670,6 +835,9 @@ impl Transfers {
                 failure = failure.or(Some(error));
                 continue;
             }
+            // A removed job can't resume, so its downloaded part goes too.
+            queue.stalled.remove(&job.id);
+            self.discard_resume(&job.id, &job.directory)?;
             removed.push(job.id);
         }
         self.library.delete_jobs(&removed)?;
@@ -748,6 +916,7 @@ impl Transfers {
             let engine = engine.clone();
             let throttle = Arc::clone(&self.throttle);
             let transfers = Arc::clone(self);
+            let saver = self.saver(&work);
             tauri::async_runtime::spawn(async move {
                 let mut work = work;
                 let request = Request {
@@ -756,6 +925,7 @@ impl Transfers {
                     session: work.session.clone(),
                     connections: work.connections,
                     rename: work.rename.clone(),
+                    saver,
                 };
                 let directory = work.directory.clone();
                 let outcome = engine
@@ -782,6 +952,8 @@ impl Transfers {
         let signal = *running.signal.borrow();
         let (progress, _) = running.inspect();
         let id = work.id.clone();
+        // Whether this attempt keeps a partial for a later resume.
+        let mut kept = false;
         let result = match (signal, outcome) {
             // Complete on disk: a Cancel that lost the race can't undo it.
             (_, Outcome::Published(Ok(file))) => self.library.transition(
@@ -808,6 +980,22 @@ impl Transfers {
                 progress,
                 None,
             ),
+            (
+                Signal::Interrupt,
+                Outcome::Stopped(Some(partial))
+                | Outcome::Error(_, Some(partial))
+                | Outcome::Paused(partial),
+            ) => {
+                let progress = partial.progress();
+                kept = self.shelve(&mut queue, work, partial);
+                self.change(
+                    &id,
+                    JobState::Downloading,
+                    JobState::Interrupted,
+                    progress,
+                    Some(Fault::INTERRUPTED),
+                )
+            }
             (Signal::Interrupt, _) => self.change(
                 &id,
                 JobState::Downloading,
@@ -843,8 +1031,15 @@ impl Transfers {
                     None,
                 );
                 if result.is_ok() {
+                    // Recorded so a crash while paused can still resume.
+                    if work.persist
+                        && let Some(checkpoint) = partial.checkpoint()
+                    {
+                        let _ = self.library.save_resume(&id, &checkpoint);
+                    }
+                    kept = true;
                     work.partial = Some(partial);
-                    queue.paused.insert(id, work);
+                    queue.paused.insert(id.clone(), work);
                 }
                 result
             }
@@ -861,15 +1056,19 @@ impl Transfers {
                     None,
                 );
                 if result.is_ok() {
-                    queue.paused.insert(id, work);
+                    queue.paused.insert(id.clone(), work);
                 }
                 result
             }
-            (_, Outcome::Error(error)) => {
+            (_, Outcome::Error(error, partial)) => {
                 // A saved or adopted session that now yields a web page is
                 // stale: drop it so the next start asks the browser again.
                 if error == Fault::BROWSER && work.session.is_some() {
                     let _ = self.library.forget_sessions(Some(&work.item_id));
+                }
+                let progress = partial.as_ref().map_or(progress, Partial::progress);
+                if let Some(partial) = partial {
+                    kept = self.shelve(&mut queue, work, partial);
                 }
                 self.change(
                     &id,
@@ -883,20 +1082,56 @@ impl Transfers {
                     Some(error),
                 )
             }
-            (_, Outcome::Stopped) => self.change(
-                &id,
-                JobState::Downloading,
-                JobState::Interrupted,
-                progress,
-                Some(Fault::INTERRUPTED),
-            ),
+            (_, Outcome::Stopped(partial)) => {
+                let progress = partial.as_ref().map_or(progress, Partial::progress);
+                if let Some(partial) = partial {
+                    kept = self.shelve(&mut queue, work, partial);
+                }
+                self.change(
+                    &id,
+                    JobState::Downloading,
+                    JobState::Interrupted,
+                    progress,
+                    Some(Fault::INTERRUPTED),
+                )
+            }
         };
+        if !kept {
+            let _ = self.library.delete_resume(&id);
+        }
         if let Err(error) =
             result.and_then(|()| self.pump(&mut queue, self.library.settings()?.concurrency))
         {
             queue.failure = Some(error);
         }
         self.idle.notify_one();
+    }
+
+    /// Keep a stopped job's partial for a later resume: on disk with a stored
+    /// checkpoint, or in memory when its address may not be stored. Returns
+    /// whether anything was kept.
+    fn shelve(&self, queue: &mut Queue, mut work: Work, partial: Partial) -> bool {
+        if !work.persist {
+            work.partial = Some(partial);
+            queue.stalled.insert(work.id.clone(), work);
+            return true;
+        }
+        self.keep(&work, partial)
+    }
+
+    /// Store the checkpoint and leave the partial file on disk.
+    fn keep(&self, work: &Work, mut partial: Partial) -> bool {
+        if !work.persist {
+            return false;
+        }
+        let Some(checkpoint) = partial.checkpoint() else {
+            return false;
+        };
+        if self.library.save_resume(&work.id, &checkpoint).is_err() {
+            return false;
+        }
+        partial.retain();
+        true
     }
 
     fn change(
@@ -930,6 +1165,20 @@ async fn settle(outcome: Outcome) -> Outcome {
                 .await
                 .unwrap_or(Err(Fault::ENGINE)),
         ),
+        // Flush a kept partial before its checkpoint is recorded.
+        Outcome::Error(error, Some(partial)) => Outcome::Error(error, flush(partial).await),
+        Outcome::Stopped(Some(partial)) => Outcome::Stopped(flush(partial).await),
+        Outcome::Paused(partial) => match flush(partial).await {
+            Some(partial) => Outcome::Paused(partial),
+            None => Outcome::Restart,
+        },
         other => other,
     }
+}
+
+async fn flush(partial: Partial) -> Option<Partial> {
+    tokio::task::spawn_blocking(move || partial.sync().is_ok().then_some(partial))
+        .await
+        .ok()
+        .flatten()
 }
