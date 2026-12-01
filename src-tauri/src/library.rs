@@ -14,7 +14,7 @@ use crate::{
     link::{Link, name},
 };
 
-const SCHEMA_VERSION: u32 = 7;
+const SCHEMA_VERSION: u32 = 8;
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const BATCH_COLUMNS: &str = "b.id, b.name, b.updated_at, b.thumbnail, \
     (SELECT count(*) FROM items i WHERE i.batch_id = b.id),
@@ -172,6 +172,10 @@ impl Library {
         if version < 7 {
             tx.execute_batch(include_str!("../migrations/007-app.sql"))?;
             tx.pragma_update(None, "user_version", 7)?;
+        }
+        if version < 8 {
+            tx.execute_batch(include_str!("../migrations/008-resume.sql"))?;
+            tx.pragma_update(None, "user_version", 8)?;
         }
         tx.commit()?;
         Ok(Self {

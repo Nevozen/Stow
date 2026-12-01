@@ -26,7 +26,12 @@ export interface Job {
   missing: boolean
   /** Set while a running transfer winds down after Pause or Cancel. */
   stopping: 'pausing' | 'canceling' | null
+  /** Set while a dropped connection waits to reconnect. */
+  retry: { attempt: number; limit: number; inSeconds: number } | null
 }
+
+/** A failed or interrupted job that kept its downloaded part for Resume. */
+export const keepsPart = (job: Job) => (job.state === 'failed' || job.state === 'interrupted') && job.canResume
 
 export interface Preview {
   ids: string[]

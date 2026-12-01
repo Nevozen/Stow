@@ -8,7 +8,7 @@ import { counted, formatBytes } from '../../lib/format.ts'
 import { faultMessage, library } from '../../lib/library.ts'
 import type { Batch, BatchDetail, Item, Layout } from '../../lib/models.ts'
 import { changeSelection } from '../../lib/selection.ts'
-import { itemJobs, nonterminal, stateLabel, transfers } from '../../lib/transfers.ts'
+import { itemJobs, keepsPart, nonterminal, stateLabel, transfers } from '../../lib/transfers.ts'
 import type { Intent, Job, Preview, Priority } from '../../lib/transfers.ts'
 import { useLoad } from '../../lib/useLoad.ts'
 import { BrowserFallback } from '../downloads/BrowserHandoff.tsx'
@@ -110,6 +110,12 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
         return [{ label: 'Download via browser', run: () => setBrowserItem(item) }]
       }
       if (completed.has(item.id)) return [{ label: 'Download again', run: () => void perform(() => start(item, 'redownload')) }]
+      if (job && keepsPart(job)) {
+        return [
+          { label: 'Resume download', run: () => void perform(async () => { await transfers.resume(job.id); await refreshJobs() }) },
+          { label: 'Start over', danger: true, run: () => void perform(() => start(item, 'retry')) },
+        ]
+      }
       if (job?.state === 'interrupted' || job?.state === 'failed') return [{ label: 'Retry download', run: () => void perform(() => start(item, 'retry')) }]
       return []
     }

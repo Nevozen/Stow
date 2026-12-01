@@ -1234,7 +1234,7 @@ for (const [name, registry, exe] of [
     () => browserCatchFixture(name, registry, exe, { askWhereToSave: true }))
 }
 
-test('direct transfers write and resume real bytes, reject web pages and never restart silently', async () => {
+test('direct transfers write and resume real bytes, keep parts across restarts and never restart silently', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'stow-transfers-'))
   const payload = globalThis.Buffer.from(Uint8Array.from({ length: 512 * 1024 }, (_, index) => index % 251))
   const requests = []
@@ -1407,7 +1407,8 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     await app.requestQuit()
     await click(app, 'Stop and quit', true)
     await app.waitForExit()
-    assert.ok((await readdir(dest)).every((name) => !name.endsWith('.part')))
+    assert.equal((await readdir(dest)).filter((name) => name.endsWith('.part')).length, 1,
+      'the paused download keeps its part for Resume after quitting')
     const count = requests.length
     app = await startDesktop(directory)
     await job(interrupted.id, (entry) => entry.state === 'interrupted')
@@ -1418,13 +1419,15 @@ test('direct transfers write and resume real bytes, reject web pages and never r
     assert.equal(requests.length, count)
     assert.equal((await call('batch_detail', { id: batch.id })).batch.completedCount, 3)
     await click(app, 'Downloads')
-    await click(app, 'Retry Interrupt')
-    const retry = await job(interrupted.id, (entry) => entry.state === 'downloading' && entry.downloadedBytes > 0)
-    assert.notEqual(retry.id, stopping.id)
+    await textAppears(app, '.transfer-row', 'kept, Resume continues from here')
+    await screenshot(app, 'downloads-resume')
+    await click(app, 'Resume Interrupt')
+    const continued = await job(interrupted.id, (entry) => entry.state === 'completed')
+    assert.equal(continued.id, stopping.id, 'Resume continues the same job')
     assert.equal(requests.length, count + 1)
-    assert.equal((await call('list_jobs')).find(({ id }) => id === stopping.id).state, 'interrupted')
-    await call('cancel_job', { id: retry.id })
-    await job(interrupted.id, (entry) => entry.id === retry.id && entry.state === 'canceled')
+    assert.match(requests.at(-1).range ?? '', /^bytes=[1-9]\d*-$/)
+    assert.deepEqual(await readFile(join(dest, continued.filename)), payload)
+    assert.ok((await readdir(dest)).every((name) => !name.endsWith('.part')))
     await call('rename_link', { id: direct.id, label: 'Renamed direct link' })
     await call('remove_link', { id: direct.id })
     assert.deepEqual(await readFile(join(dest, completed.filename)), payload)

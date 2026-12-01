@@ -38,6 +38,14 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_Shell",
 ] }
 
+# Keep development builds small: full debug info for every dependency made
+# target/ grow past 15 GB. Line tables still give file:line in backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 strip = true

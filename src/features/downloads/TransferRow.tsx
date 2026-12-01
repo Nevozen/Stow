@@ -5,7 +5,7 @@ import type { Action } from '../../components/controls.tsx'
 import { ContextMenu, rowMenuProps } from '../../components/ContextMenu.tsx'
 import type { MenuState } from '../../components/ContextMenu.tsx'
 import { formatBytes, formatEta, formatSpeed } from '../../lib/format.ts'
-import { nonterminal, stateLabel } from '../../lib/transfers.ts'
+import { keepsPart, nonterminal, stateLabel } from '../../lib/transfers.ts'
 import type { Job } from '../../lib/transfers.ts'
 import { FileTile } from './transferUi.tsx'
 
@@ -20,8 +20,13 @@ export interface RowHandlers {
 
 export function progressText(job: Job): string {
   const downloaded = formatBytes(job.downloadedBytes)
+  const amount = job.totalBytes !== null ? `${downloaded} of ${formatBytes(job.totalBytes)}` : downloaded
+  if (job.state === 'downloading' && job.retry) {
+    const wait = job.retry.inSeconds > 0 ? `reconnecting in ${job.retry.inSeconds}s` : 'reconnecting'
+    return `${amount} · Connection lost, ${wait} (attempt ${job.retry.attempt} of ${job.retry.limit})`
+  }
   if (job.state === 'downloading') {
-    const parts = [job.totalBytes !== null ? `${downloaded} of ${formatBytes(job.totalBytes)}` : downloaded]
+    const parts = [amount]
     const speed = job.speedBytes ?? 0
     if (speed > 0) parts.push(formatSpeed(speed))
     if (speed > 0 && job.totalBytes !== null && job.totalBytes > job.downloadedBytes) {
@@ -36,6 +41,7 @@ export function progressText(job: Job): string {
     return `Paused · ${bytes}`
   }
   if (job.state === 'queued') return 'Queued'
+  if (keepsPart(job)) return `${job.message ?? 'Stopped'} · ${amount} kept, Resume continues from here`
   if (job.state === 'failed' || job.state === 'interrupted') return job.message ?? ''
   if (job.state === 'requires_browser') return job.message ?? 'Continue in your browser to download this file.'
   return ''
@@ -44,7 +50,7 @@ export function progressText(job: Job): string {
 export function TransferRow({ job, handlers }: { job: Job; handlers: RowHandlers }) {
   const name = job.filename ?? job.label
   const status = progressText(job)
-  const failing = job.state === 'failed' || job.state === 'interrupted' || job.state === 'requires_browser'
+  const failing = !keepsPart(job) && (job.state === 'failed' || job.state === 'interrupted' || job.state === 'requires_browser')
   const [contextMenu, setContextMenu] = useState<MenuState>()
   return (
     <li className="transfer-row" tabIndex={0} {...rowMenuProps(setContextMenu, () => handlers.menu(job), job.label)}>
@@ -58,8 +64,8 @@ export function TransferRow({ job, handlers }: { job: Job; handlers: RowHandlers
           {job.source === 'browser' && <> &middot; Browser handoff</>}
           {!job.itemId && <> &middot; Link removed</>}
         </p>
-        {(job.state === 'downloading' || job.state === 'paused') && (
-          <progress className={job.state === 'paused' ? 'paused' : undefined}
+        {(job.state === 'downloading' || job.state === 'paused' || keepsPart(job)) && (
+          <progress className={job.state === 'downloading' ? undefined : 'paused'}
             aria-label={`Progress for ${job.label}`}
             value={job.totalBytes === null ? undefined : job.downloadedBytes}
             max={job.totalBytes ?? undefined} />
@@ -91,7 +97,7 @@ export function TransferRow({ job, handlers }: { job: Job; handlers: RowHandlers
           </IconButton>
         )}
         {handlers.canRetry(job) && (
-          <IconButton className="round" label={`Retry ${job.label}`} onClick={() => handlers.onRetry(job)}>
+          <IconButton className="round" label={`${keepsPart(job) ? 'Start over' : 'Retry'} ${job.label}`} onClick={() => handlers.onRetry(job)}>
             <RotateCw size={15} aria-hidden="true" />
           </IconButton>
         )}
