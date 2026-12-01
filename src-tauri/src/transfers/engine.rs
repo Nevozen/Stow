@@ -247,9 +247,18 @@ impl Segments {
         (segment.position, segment.end)
     }
 
+    /// Record bytes written at this segment's position. Another connection
+    /// may have taken the segment's tail (or the primary absorbed it) while
+    /// the write was in flight; bytes past the current end belong to that
+    /// connection, which writes the same bytes, so only the part up to the
+    /// end counts and the position never passes the end.
     fn advance(&self, index: usize, bytes: u64) {
-        self.lock()[index].position += bytes;
-        self.downloaded.fetch_add(bytes, Ordering::Relaxed);
+        let mut table = self.lock();
+        let segment = &mut table[index];
+        let counted = bytes.min(segment.end.saturating_sub(segment.position));
+        segment.position += counted;
+        drop(table);
+        self.downloaded.fetch_add(counted, Ordering::Relaxed);
     }
 
     fn downloaded(&self) -> u64 {
@@ -286,8 +295,8 @@ impl Segments {
         let donor = table
             .iter()
             .enumerate()
-            .filter(|(_, segment)| segment.end - segment.position >= 2 * STEAL_MIN)
-            .max_by_key(|(_, segment)| segment.end - segment.position)
+            .filter(|(_, segment)| segment.end.saturating_sub(segment.position) >= 2 * STEAL_MIN)
+            .max_by_key(|(_, segment)| segment.end.saturating_sub(segment.position))
             .map(|(index, _)| index)?;
         let donor = &mut table[donor];
         let mid = donor.position + (donor.end - donor.position) / 2;
