@@ -7,6 +7,7 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::{
@@ -105,6 +106,8 @@ pub struct Library {
     database: Mutex<Connection>,
     thumbnails: Option<std::path::PathBuf>,
     _lease: Option<File>,
+    /// Marked whenever a download job is added, changes state, or is removed.
+    jobs_changed: watch::Sender<()>,
 }
 
 impl Library {
@@ -182,7 +185,17 @@ impl Library {
             database: Mutex::new(conn),
             thumbnails,
             _lease: lease,
+            jobs_changed: watch::Sender::new(()),
         })
+    }
+
+    /// Learn when download jobs change, so an open window can refresh at once.
+    pub fn watch_jobs(&self) -> watch::Receiver<()> {
+        self.jobs_changed.subscribe()
+    }
+
+    pub(crate) fn mark_jobs_changed(&self) {
+        self.jobs_changed.send_replace(());
     }
 
     pub(super) fn lock(&self) -> Result<MutexGuard<'_, Connection>> {

@@ -11,7 +11,7 @@ mod throttle;
 
 use std::{
     collections::{HashMap, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -136,7 +136,12 @@ impl Transfers {
         self.default_directory.as_deref()
     }
 
-    fn download_root(&self) -> Result<PathBuf> {
+    /// A folder chosen for these downloads, or the download folder.
+    fn save_root(&self, chosen: Option<&Path>) -> Result<PathBuf> {
+        chosen.map_or_else(|| self.download_root(), files::directory)
+    }
+
+    pub fn download_root(&self) -> Result<PathBuf> {
         let settings = self.library.settings()?;
         if let Some(directory) = settings.download_directory {
             let directory = PathBuf::from(directory);
@@ -158,13 +163,25 @@ impl Transfers {
         intent: Intent,
         priority: Priority,
     ) -> Result<Enqueued> {
+        self.enqueue_to(batch, ids, intent, priority, None)
+    }
+
+    /// Queue downloads into `directory`, or the download folder when unset.
+    pub fn enqueue_to(
+        self: &Arc<Self>,
+        batch: Option<&str>,
+        ids: &[String],
+        intent: Intent,
+        priority: Priority,
+        directory: Option<&Path>,
+    ) -> Result<Enqueued> {
         self.engine.as_ref().map_err(|error| *error)?;
         let mut queue = self.lock()?;
         if queue.closing {
             return Err(Fault::JOB_STATE);
         }
         let settings = self.library.settings()?;
-        let root = self.download_root()?;
+        let root = self.save_root(directory)?;
         let mut work =
             self.library
                 .enqueue(batch, ids, intent, &root, priority, settings.connections)?;
@@ -307,9 +324,10 @@ impl Transfers {
         &self,
         url: &url::Url,
         session: &Session,
+        directory: Option<&Path>,
     ) -> Result<Takeover> {
         let engine = self.engine.as_ref().map_err(|error| *error)?;
-        let root = self.download_root()?;
+        let root = self.save_root(directory)?;
         let (_sender, mut signal) = watch::channel(Signal::Run);
         let opened = match engine
             .capture(url.clone(), &root, session, &mut signal)

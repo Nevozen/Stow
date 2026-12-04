@@ -85,6 +85,8 @@ Prefer to build it yourself? See [Development](#development).
    once, connections per download, and an optional speed limit.
 
 Downloads go to your Windows Downloads folder unless you choose another one.
+Download prompts also have **Save to → Change…** to put one set of downloads
+somewhere else.
 
 ## Browser handoff
 

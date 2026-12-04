@@ -148,6 +148,9 @@ progress {
 progress::-webkit-progress-bar { background: transparent; }
 progress::-webkit-progress-value { background: var(--primary); border-radius: var(--radius-pill); }
 progress.paused::-webkit-progress-value { background: var(--warning); }
+progress.finished::-webkit-progress-value { background: var(--success); }
+@keyframes finished { to { height: 0; margin-top: 0; opacity: 0; } }
+progress.finished { animation: finished .4s ease 2.6s forwards; }
 @keyframes slide { from { background-position: -160px 0; } to { background-position: 0 0; } }
 progress:indeterminate {
   background: var(--fill-strong) repeating-linear-gradient(
@@ -177,4 +180,5 @@ progress:indeterminate {
 
 @media (prefers-reduced-motion: reduce) {
   progress:indeterminate { animation: none; }
+  progress.finished { animation-duration: 0s; }
 }

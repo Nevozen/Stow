@@ -1513,3 +1513,67 @@ fn a_saved_session_sends_its_cookie_only_to_the_session_host() {
     assert_eq!(seen[1].0, "/original.bin");
     assert_eq!(seen[1].1, None);
 }
+
+#[test]
+fn a_folder_chosen_for_a_batch_receives_its_downloads_and_open_windows_hear_of_it() {
+    let body = payload(2048);
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    let served = body.clone();
+    let fixture = std::thread::spawn(move || {
+        let (mut connection, _) = server.accept().unwrap();
+        read_request(&connection);
+        connection
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    served.len()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        connection.write_all(&served).unwrap();
+    });
+    let files = tempfile::tempdir().unwrap();
+    let chosen = tempfile::tempdir().unwrap();
+    let library = Arc::new(Library::open(Path::new(":memory:")).unwrap());
+    let batch = library.create_batch().unwrap();
+    let item = library
+        .add_item(&batch.id, &format!("http://{address}/small.bin"), "", false)
+        .unwrap();
+    let transfers = transfers_on(&library, files.path());
+    let mut changes = library.watch_jobs();
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(
+        transfers
+            .enqueue_to(
+                Some(&batch.id),
+                std::slice::from_ref(&item.id),
+                Intent::Start,
+                Priority::Normal,
+                Some(&chosen.path().join("missing")),
+            )
+            .err(),
+        Some(Fault::STORAGE)
+    );
+    transfers
+        .enqueue_to(
+            Some(&batch.id),
+            &[item.id],
+            Intent::Start,
+            Priority::Normal,
+            Some(chosen.path()),
+        )
+        .unwrap();
+    assert!(changes.has_changed().unwrap());
+    changes.mark_unchanged();
+    let done = wait_job(&transfers, |job| job.state == JobState::Completed);
+    fixture.join().unwrap();
+    assert!(
+        changes.has_changed().unwrap(),
+        "finishing a download is a change"
+    );
+    assert_eq!(done.directory, files::directory(chosen.path()).unwrap());
+    assert_eq!(fs::read(done.path().unwrap()).unwrap(), body);
+    assert!(fs::read_dir(files.path()).unwrap().next().is_none());
+}

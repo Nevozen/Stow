@@ -1,4 +1,4 @@
-import { AppWindow, File, FileArchive, FileAudio, FileImage, FileText, FileVideo } from 'lucide-react'
+import { AppWindow, File, FileArchive, FileAudio, FileImage, FileText, FileVideo, FolderOpen } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Confirm } from '../../components/Confirm.tsx'
 import { Modal } from '../../components/controls.tsx'
@@ -37,6 +37,43 @@ const KIND_ICONS: Record<FileKind, typeof File> = {
   document: FileText,
   program: AppWindow,
   other: File,
+}
+
+/**
+ * Where a download prompt saves its files: the download folder from Settings
+ * until the user picks another folder for this prompt.
+ */
+export function SaveTo({ folder, onChange, disabled = false }: {
+  folder: string | null
+  onChange: (folder: string) => void
+  disabled?: boolean
+}) {
+  const [standard, setStandard] = useState<string>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let live = true
+    transfers.saveFolder().then((path) => { if (live) setStandard(path) }).catch(() => undefined)
+    return () => { live = false }
+  }, [])
+  const shown = folder ?? standard
+  async function choose() {
+    setError('')
+    try {
+      const picked = await transfers.chooseSaveFolder(shown ?? null)
+      if (picked) onChange(picked)
+    } catch (problem) {
+      setError(faultMessage(problem))
+    }
+  }
+  return <div className="save-to">
+    <span className="save-to-label">Save to</span>
+    <div className="save-to-row">
+      <FolderOpen size={15} aria-hidden="true" />
+      <span className="save-to-path" title={shown} aria-label="Save to folder">{shown ?? 'Download folder'}</span>
+      <button type="button" className="button" disabled={disabled} onClick={() => void choose()}>Change…</button>
+    </div>
+    {error && <p className="error small" role="alert">{error}</p>}
+  </div>
 }
 
 export function FileTile({ name }: { name: string }) {

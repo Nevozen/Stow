@@ -15,7 +15,10 @@ Settings can choose another existing folder, a concurrency limit of 1–5
 (default: 2), up to 16 connections per download (default: 8), and a download
 speed limit (16 KiB/s to 1 GiB/s or unlimited) that applies to running
 transfers immediately and is shared across all of them.
-Changes to the folder apply to newly queued attempts. File names
+Changes to the folder apply to newly queued attempts. The **Start downloads**
+prompt for Download selected/all and the browser **Download now** prompt show
+where the files go under **Save to**; **Change…** picks another folder for just
+those downloads. File names
 are sanitized and collisions get a new name. Pending transfers start
 highest-priority first, FIFO within a priority; priority changes never
 interrupt a running transfer.

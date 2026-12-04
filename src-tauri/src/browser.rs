@@ -51,6 +51,9 @@ struct Capture {
     kind: Kind,
     item_id: Option<String>,
     save_to: Option<String>,
+    /// The folder chosen at the prompt for Download now; the download folder
+    /// from Settings when unset.
+    directory: Option<PathBuf>,
     label: String,
     origin: Url,
     deadline: Instant,
@@ -248,6 +251,7 @@ impl Browser {
             kind: Kind::Handoff,
             item_id: Some(item_id.to_owned()),
             save_to: None,
+            directory: None,
             label,
             origin,
             deadline: Instant::now() + ARM_TIMEOUT,
@@ -323,6 +327,7 @@ impl Browser {
             kind: Kind::Catch,
             item_id: None,
             save_to: None,
+            directory: None,
             label: String::new(),
             origin,
             deadline: Instant::now() + PROMPT_TIMEOUT,
@@ -511,7 +516,12 @@ impl Browser {
                                         controls: offer.controls,
                                         origin: offer.origin.clone(),
                                     });
-                                    self.validate(id.to_owned(), target, session);
+                                    self.validate(
+                                        id.to_owned(),
+                                        target,
+                                        session,
+                                        entry.directory.clone(),
+                                    );
                                     Reply::Wait
                                 }
                                 None => {
@@ -651,18 +661,26 @@ impl Browser {
         Ok(())
     }
 
-    fn validate(self: &Arc<Self>, id: String, url: Url, session: Arc<Session>) {
+    fn validate(
+        self: &Arc<Self>,
+        id: String,
+        url: Url,
+        session: Arc<Session>,
+        directory: Option<PathBuf>,
+    ) {
         let Ok(transfers) = &self.transfers else {
             return;
         };
         let transfers = Arc::clone(transfers);
         let bridge = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
-            let takeover =
-                tokio::time::timeout(VALIDATE_TIMEOUT, transfers.open_takeover(&url, &session))
-                    .await
-                    .ok()
-                    .and_then(std::result::Result::ok);
+            let takeover = tokio::time::timeout(
+                VALIDATE_TIMEOUT,
+                transfers.open_takeover(&url, &session, directory.as_deref()),
+            )
+            .await
+            .ok()
+            .and_then(std::result::Result::ok);
             bridge.takeover_result(&id, takeover, session);
         });
     }
@@ -716,7 +734,7 @@ impl Browser {
         filename: Option<String>,
         priority: Option<Priority>,
     ) -> Result<()> {
-        self.decide_browser_download(id, accept, filename, priority, None)
+        self.decide_browser_download(id, accept, filename, priority, None, None)
             .map(|_| ())
     }
 
@@ -726,8 +744,10 @@ impl Browser {
         accept: bool,
         filename: Option<String>,
         priority: Option<Priority>,
+        directory: Option<&Path>,
         batch: Option<BatchTarget>,
     ) -> Result<Option<String>> {
+        let directory = directory.map(files::directory).transpose()?;
         let mut captures = self.lock()?;
         let Some(position) = captures
             .iter()
@@ -769,6 +789,7 @@ impl Browser {
         entry.name = filename;
         entry.priority = priority.unwrap_or(Priority::Normal);
         entry.save_to = batch_id.clone();
+        entry.directory = directory;
         if offer.controls >= 2 {
             entry.deadline = Instant::now() + VALIDATE_TIMEOUT + PROMPT_TIMEOUT;
             entry.stage = Stage::Sending(Offer {
@@ -1168,13 +1189,14 @@ pub fn decide_browser_download(
     accept: bool,
     filename: Option<String>,
     priority: Option<Priority>,
+    directory: Option<PathBuf>,
     batch: Option<BatchTarget>,
 ) -> Result<Option<String>> {
     state
         .0
         .as_ref()
         .map_err(|error| *error)?
-        .decide_browser_download(&id, accept, filename, priority, batch)
+        .decide_browser_download(&id, accept, filename, priority, directory.as_deref(), batch)
 }
 
 #[cfg(test)]
@@ -1754,6 +1776,49 @@ mod tests {
     }
 
     #[test]
+    fn download_now_saves_to_the_folder_chosen_at_the_prompt() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let server_thread = std::thread::spawn(move || {
+            let (mut connection, _) = server.accept().unwrap();
+            assert!(
+                read_request(&connection)
+                    .line
+                    .starts_with("GET /chosen.bin ")
+            );
+            connection
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\nConnection: close\r\n\r\nstow")
+                .unwrap();
+        });
+        let origin = format!("http://{address}");
+        let Fixture {
+            bridge, transfers, ..
+        } = fixture();
+        let chosen = tempfile::tempdir().unwrap();
+        let (id, _, _) = catch_offer(&bridge, &origin, "chosen.bin", 2, false);
+        assert_eq!(
+            bridge.decide_browser_download(
+                &id,
+                true,
+                None,
+                None,
+                Some(&chosen.path().join("missing")),
+                None,
+            ),
+            Err(Fault::STORAGE)
+        );
+        bridge
+            .decide_browser_download(&id, true, None, None, Some(chosen.path()), None)
+            .unwrap();
+        let (reply, _) = send_transfer(&bridge, &id, &format!("{origin}/chosen.bin"), None);
+        assert_eq!(reply, Reply::Wait);
+        let done = wait_job(&transfers, |job| job.state == JobState::Completed);
+        server_thread.join().unwrap();
+        assert_eq!(done.directory, files::directory(chosen.path()).unwrap());
+        assert_eq!(std::fs::read(done.path().unwrap()).unwrap(), b"stow");
+    }
+
+    #[test]
     fn download_now_adopts_into_the_hidden_inbox_and_cleanup_removes_its_item() {
         let (address, body, server_thread) = cookie_server();
         let origin = format!("http://{address}");
@@ -1857,7 +1922,14 @@ mod tests {
         } = fixture();
         let (id, _, _) = catch_offer(&bridge, "https://example.com", "caught.pdf", 2, false);
         let batch_id = bridge
-            .decide_browser_download(&id, true, None, None, Some(BatchTarget::New { name: None }))
+            .decide_browser_download(
+                &id,
+                true,
+                None,
+                None,
+                None,
+                Some(BatchTarget::New { name: None }),
+            )
             .unwrap()
             .unwrap();
         assert_eq!(library.detail(&batch_id).unwrap().batch.name, "Batch 2");
@@ -1897,7 +1969,7 @@ mod tests {
                 }
             };
             let batch_id = bridge
-                .decide_browser_download(&id, true, None, None, Some(target))
+                .decide_browser_download(&id, true, None, None, None, Some(target))
                 .unwrap()
                 .unwrap();
             let batch = library.detail(&batch_id).unwrap().batch;
@@ -1936,6 +2008,7 @@ mod tests {
                     true,
                     None,
                     None,
+                    None,
                     Some(BatchTarget::Existing { id: batch_id }),
                 ),
                 Err(Fault::NOT_FOUND)
@@ -1946,6 +2019,7 @@ mod tests {
                 .decide_browser_download(
                     &id,
                     true,
+                    None,
                     None,
                     None,
                     Some(BatchTarget::New {
@@ -1973,6 +2047,7 @@ mod tests {
                 true,
                 None,
                 None,
+                None,
                 Some(BatchTarget::New {
                     name: Some("Should not exist".to_owned()),
                 }),
@@ -1997,6 +2072,7 @@ mod tests {
             .decide_browser_download(
                 &id,
                 true,
+                None,
                 None,
                 None,
                 Some(BatchTarget::Existing { id: batch }),

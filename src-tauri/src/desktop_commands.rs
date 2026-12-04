@@ -71,6 +71,44 @@ pub async fn choose_download_folder(
     }
 }
 
+/// The folder downloads go to unless a download prompt picks another.
+#[tauri::command(async)]
+pub fn save_folder(transfers: State<'_, TransferState>) -> Result<String> {
+    path_text(&transfers.get()?.download_root()?)
+}
+
+/// Pick a folder for the downloads a prompt is about to start. The download
+/// folder in Settings stays as it is.
+#[tauri::command]
+pub async fn choose_save_folder(
+    window: WebviewWindow,
+    current: Option<PathBuf>,
+) -> Result<Option<String>> {
+    let mut picker = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Save to");
+    if let Some(directory) = current.filter(|directory| directory.is_dir()) {
+        picker = picker.set_directory(directory);
+    }
+    let (send, receive) = tokio::sync::oneshot::channel();
+    picker.pick_folder(move |folder| {
+        let _ = send.send(folder);
+    });
+    match receive.await.map_err(|_| Fault::STORAGE)? {
+        Some(folder) => {
+            let path = folder.into_path().map_err(|_| Fault::STORAGE)?;
+            path_text(&files::directory(&path)?).map(Some)
+        }
+        None => Ok(None),
+    }
+}
+
+fn path_text(path: &Path) -> Result<String> {
+    path.to_str().map(str::to_owned).ok_or(Fault::STORAGE)
+}
+
 fn apply_directory(library: &Library, path: Option<&Path>) -> Result<Settings> {
     let directory = path.map(files::directory).transpose()?;
     let path = directory

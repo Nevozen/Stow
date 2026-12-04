@@ -6,6 +6,7 @@ import { faultMessage, library } from '../../lib/library.ts'
 import type { Batch } from '../../lib/models.ts'
 import { transfers } from '../../lib/transfers.ts'
 import type { BrowserPrompt, Priority } from '../../lib/transfers.ts'
+import { SaveTo } from './transferUi.tsx'
 
 export function BrowserFallback({ itemId, label, onClose, onOpen }: {
   itemId: string
@@ -20,10 +21,13 @@ export function BrowserFallback({ itemId, label, onClose, onOpen }: {
   </Confirm>
 }
 
+/** Called once Stow takes the download, with the name chosen at the prompt. */
+type Track = (name: string) => Promise<void>
+
 export function BrowserOffer({ offer, onClose, onTrack, onBatch }: {
   offer: BrowserPrompt
   onClose: () => void
-  onTrack: () => Promise<void>
+  onTrack: Track
   onBatch: (batchId: string) => Promise<void>
 }) {
   if (offer.kind === 'catch') {
@@ -35,17 +39,18 @@ export function BrowserOffer({ offer, onClose, onTrack, onBatch }: {
 function HandoffOfferPrompt({ offer, onClose, onTrack }: {
   offer: BrowserPrompt
   onClose: () => void
-  onTrack: () => Promise<void>
+  onTrack: Track
 }) {
   const [filename, setFilename] = useState(offer.filename)
   const [priority, setPriority] = useState<Priority>('normal')
+  const [folder, setFolder] = useState<string | null>(null)
   return <Confirm title={offer.finished ? 'Add browser download to Stow?' : 'Download in Stow?'}
     action={offer.finished ? 'Add to history' : 'Download'} dismiss="Keep in browser"
     onClose={() => { onClose(); void transfers.decideBrowser(offer.id, false).catch(() => {}) }}
     onSuccess={onClose}
     onConfirm={async () => {
-      await transfers.decideBrowser(offer.id, true, filename.trim() || undefined, priority)
-      await onTrack()
+      await transfers.decideBrowser(offer.id, true, filename.trim() || undefined, priority, undefined, folder)
+      await onTrack(filename.trim() || offer.filename || offer.label)
     }}>
     <p><strong>{offer.filename || offer.label}</strong></p>
     <p className="muted small">{offer.host} &middot; {offer.totalBytes === null ? 'Unknown size' : formatBytes(offer.totalBytes)}</p>
@@ -67,6 +72,7 @@ function HandoffOfferPrompt({ offer, onClose, onTrack }: {
         </select>
       </label>
     </div>
+    {!offer.finished && <SaveTo folder={folder} onChange={setFolder} />}
     <p>{offer.finished
       ? <>Your browser already saved this file. Stow will track it under <strong>{offer.label}</strong>.</>
       : <>Stow downloads it to your download folder under <strong>{offer.label}</strong>. If the site only works in the browser, the browser keeps the download and Stow tracks it.</>}</p>
@@ -76,11 +82,12 @@ function HandoffOfferPrompt({ offer, onClose, onTrack }: {
 function CatchOffer({ offer, onClose, onTrack, onBatch }: {
   offer: BrowserPrompt
   onClose: () => void
-  onTrack: () => Promise<void>
+  onTrack: Track
   onBatch: (batchId: string) => Promise<void>
 }) {
   const [filename, setFilename] = useState(offer.filename)
   const [priority, setPriority] = useState<Priority>('normal')
+  const [folder, setFolder] = useState<string | null>(null)
   const [step, setStep] = useState<'offer' | 'batch'>('offer')
   const [batches, setBatches] = useState<Batch[]>([])
   const [target, setTarget] = useState('new')
@@ -179,14 +186,17 @@ function CatchOffer({ offer, onClose, onTrack, onBatch }: {
   }
 
   return <Modal title="Download with Stow?" onClose={decline} busy={busy}>
-    <div className="dialog-copy">{fields(true)}</div>
+    <div className="dialog-copy">
+      {fields(true)}
+      <SaveTo folder={folder} onChange={setFolder} disabled={busy} />
+    </div>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="dialog-actions">
       <button type="button" className="button" disabled={busy} onClick={decline} autoFocus>Keep in browser</button>
       <button type="button" className="button" disabled={busy} onClick={() => void showBatchStep()}>Add to batch</button>
       <button type="button" className="button primary" disabled={busy} onClick={() => void perform(async () => {
-        await transfers.decideBrowser(offer.id, true, filename.trim() || undefined, priority)
-        await onTrack()
+        await transfers.decideBrowser(offer.id, true, filename.trim() || undefined, priority, undefined, folder)
+        await onTrack(filename.trim() || offer.filename || offer.label)
       })}>Download now</button>
     </div>
   </Modal>
