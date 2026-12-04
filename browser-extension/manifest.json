@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Stow Browser Handoff",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Offer browser downloads to Stow, save them to batches, or hand their final URLs and cookies to Stow's own engine.",
   "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo3NIWQY9+i/3At4vm8KCMeFs91pl3d2Bnd35s1oXrV038+J2x+Wgoc3pUSR7w+AHCgLOqEv8i3M6xhSXcmOrjfV4F5vjL21dwfbyO+BU+9aYInVAdt2wovCq6+S6nla3CefBlmWdHyvAk1ruuSelYLzqW7/7eNvqv3bsJ9/wFEQ58J7yj4B98LjQxSfySB23KkuIJpE/RCpKxhuijkYpCG6KcC6HoOziTpcRqLmTqLcVnbRMemFnXogsRFxRbjtYZQPH4Xxr8vpq54RrK4sO2PsTMvREV+NUAKxN3MjsfxaC7jSeaW/0jFgC0N6/UV60DFJcTrLUHIlslPXJKvlSWQIDAQAB",
