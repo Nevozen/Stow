@@ -58,6 +58,9 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let library = commands::open_library(app);
+            if let Ok(library) = &library {
+                lifecycle::forward_job_changes(app.handle(), library.watch_jobs());
+            }
             let transfers = library
                 .as_ref()
                 .map_err(|error| *error)
@@ -150,6 +153,8 @@ fn main() {
             desktop_commands::preview_paste,
             desktop_commands::save_paste,
             desktop_commands::choose_download_folder,
+            desktop_commands::save_folder,
+            desktop_commands::choose_save_folder,
             desktop_commands::update_concurrency,
             desktop_commands::update_speed_limit,
             desktop_commands::update_connections,

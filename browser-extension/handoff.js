@@ -2,6 +2,10 @@ const HOST = 'com.nevozen.stow'
 const CONTROLS = 2
 const int = (value) => Number.isSafeInteger(value) && value >= 0
 const delay = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms))
+// Each download the companion asks about starts Stow's native messaging host,
+// so it asks about a few at a time, like Stow's own limit on open offers.
+const MAX_FOLLOWING = 8
+const FRESH_MS = 60_000
 
 // Downloads the companion is asking Stow about. The browser opens its Save As
 // dialog only after every extension finishes the file name step, so holding
@@ -16,6 +20,20 @@ export function holdFilename(download, suggest) {
   entry.filename = download.filename
   entry.named?.()
   return true
+}
+
+/**
+ * For downloads.onCreated: true for a download that is starting now.
+ *
+ * Browsers fire onCreated again for every download in their history each time
+ * they start. Asking Stow about each one would start its native host once per
+ * entry, which can bog down the whole computer, so finished, interrupted, and
+ * older downloads are left alone.
+ */
+export function isNewDownload(download, now = Date.now()) {
+  if (!download || download.incognito || download.byExtensionId || download.state !== 'in_progress') return false
+  const started = Date.parse(download.startTime)
+  return Number.isFinite(started) && Math.abs(now - started) < FRESH_MS
 }
 
 function release(id) {
@@ -108,6 +126,7 @@ async function cookiesFor(api, url) {
 }
 
 export async function follow(api, id, wait = delay) {
+  if (following.has(id) || following.size >= MAX_FOLLOWING) return
   const { downloads } = api
   const item = async () => (await downloads.search({ id }))[0]
   let connection

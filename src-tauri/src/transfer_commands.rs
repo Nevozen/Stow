@@ -70,12 +70,14 @@ pub fn start_batch(
     batch_id: String,
     ids: Vec<String>,
     priority: Option<Priority>,
+    directory: Option<PathBuf>,
 ) -> Result<Enqueued> {
-    state.get()?.enqueue(
+    state.get()?.enqueue_to(
         Some(&batch_id),
         &ids,
         Intent::Start,
         priority.unwrap_or_default(),
+        directory.as_deref(),
     )
 }
 

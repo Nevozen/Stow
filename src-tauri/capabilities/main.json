@@ -38,6 +38,8 @@
     "allow-preview-paste",
     "allow-save-paste",
     "allow-choose-download-folder",
+    "allow-save-folder",
+    "allow-choose-save-folder",
     "allow-update-concurrency",
     "allow-update-speed-limit",
     "allow-update-connections",

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { connectionStatus, follow, holdFilename } from '../browser-extension/handoff.js'
+import { connectionStatus, follow, holdFilename, isNewDownload } from '../browser-extension/handoff.js'
 
 const task = {
   id: 13, state: 'in_progress', danger: 'safe', paused: false, incognito: false,
@@ -293,4 +293,99 @@ test('a download Stow leaves at once is released without waiting', async () => {
   holdFilename({ id: task.id, filename: 'course.zip' }, () => trace.push('suggest'))
   await following
   assert.deepEqual(trace, [{ type: 'probe' }, 'suggest', 'disconnect'])
+})
+
+test('only a download starting now is new; the history a browser replays at startup is not', () => {
+  const now = Date.parse('2026-12-04T08:00:00.000Z')
+  const fresh = { id: 1, state: 'in_progress', incognito: false, startTime: '2026-12-04T07:59:58.000Z' }
+  assert.equal(isNewDownload(fresh, now), true)
+  for (const old of [
+    { ...fresh, state: 'complete' },
+    { ...fresh, state: 'interrupted' },
+    // An interrupted download the browser resumes by itself at startup.
+    { ...fresh, startTime: '2026-12-03T21:15:00.000Z' },
+    { ...fresh, startTime: undefined },
+    { ...fresh, incognito: true },
+    { ...fresh, byExtensionId: 'another-extension' },
+    undefined,
+  ]) {
+    assert.equal(isNewDownload(old, now), false, JSON.stringify(old))
+  }
+})
+
+test('a browser starting with a long download history never starts Stow', async () => {
+  const listeners = {}
+  const event = (name) => ({ addListener: (callback) => { listeners[name] = callback } })
+  let launches = 0
+  globalThis.chrome = {
+    downloads: { onCreated: event('created'), onDeterminingFilename: event('filename'), search: async () => [] },
+    runtime: {
+      onInstalled: event('installed'),
+      connectNative() {
+        launches += 1
+        return {
+          onMessage: { addListener() {} },
+          onDisconnect: { addListener: (callback) => callback() },
+          postMessage() {},
+          disconnect() {},
+        }
+      },
+    },
+    contextMenus: { onClicked: event('menu'), create() {} },
+  }
+  try {
+    await import('../browser-extension/worker.js')
+    const day = Date.now() - 24 * 60 * 60 * 1000
+    for (let id = 1; id <= 500; id += 1) {
+      listeners.created({
+        id, incognito: false, danger: 'safe', mime: 'application/zip',
+        state: ['complete', 'interrupted', 'in_progress'][id % 3],
+        startTime: new Date(day + id * 1000).toISOString(),
+        url: `https://example.com/${id}.zip`,
+      })
+    }
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 0))
+    assert.equal(launches, 0)
+    listeners.created({ id: 501, incognito: false, state: 'in_progress', startTime: new Date().toISOString() })
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 0))
+    assert.equal(launches, 1)
+  } finally {
+    delete globalThis.chrome
+  }
+})
+
+test('the companion asks Stow about a few downloads at a time and each one once', async () => {
+  let launches = 0
+  let open
+  const gate = new Promise((resolve) => { open = resolve })
+  const api = {
+    runtime: {
+      connectNative() {
+        launches += 1
+        let receive
+        return {
+          onMessage: { addListener: (callback) => { receive = callback } },
+          onDisconnect: { addListener() {} },
+          postMessage: ({ type }) => receive({ probe: 'match', claim: 'hold', offer: 'wait' }[type] ?? 'leave'),
+          disconnect() {},
+        }
+      },
+    },
+    downloads: {
+      search: async ({ id }) => [{ ...task, id, state: 'complete' }],
+      pause: async () => {},
+      resume: async () => {},
+    },
+  }
+  // Every offer waits for an answer in Stow until the gate opens.
+  const waiting = Array.from({ length: 8 }, (_, index) => follow(api, 100 + index, () => gate))
+  await new Promise((resolve) => globalThis.setTimeout(resolve, 0))
+  assert.equal(launches, 8)
+  await follow(api, 100, () => gate)
+  await follow(api, 200, () => gate)
+  assert.equal(launches, 8)
+  open()
+  await Promise.all(waiting)
+  await follow(api, 200, async () => {})
+  assert.equal(launches, 9)
 })

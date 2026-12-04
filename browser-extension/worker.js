@@ -1,9 +1,8 @@
-import { connectionStatus, follow, holdFilename } from './handoff.js'
+import { connectionStatus, follow, holdFilename, isNewDownload } from './handoff.js'
 
+// The browser also reports its whole download history here when it starts.
 chrome.downloads.onCreated.addListener((download) => {
-  if (!download.incognito && !download.byExtensionId) {
-    void follow(chrome, download.id)
-  }
+  if (isNewDownload(download)) void follow(chrome, download.id)
 })
 
 // Keep the browser's Save As dialog closed while Stow asks what to do.

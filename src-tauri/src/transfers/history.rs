@@ -280,6 +280,7 @@ impl Library {
             )?;
             Ok(removed)
         })
+        .inspect(|_| self.mark_jobs_changed())
     }
 
     /// Persist a queue priority change for a still-active http job. The
@@ -415,6 +416,7 @@ impl Library {
             }
             Ok(work)
         })
+        .inspect(|_| self.mark_jobs_changed())
     }
 
     pub fn transition(&self, id: &str, before: JobState, end: End<'_>) -> Result<()> {
@@ -447,6 +449,7 @@ impl Library {
             }
             Ok(())
         })
+        .inspect(|()| self.mark_jobs_changed())
     }
 
     pub fn begin_browser_job(
@@ -466,6 +469,7 @@ impl Library {
             )?;
             if added == 1 { Ok(()) } else { Err(Fault::NOT_FOUND) }
         })
+        .inspect(|()| self.mark_jobs_changed())
     }
 
     /// Insert a browser-takeover job straight into `downloading` as an
@@ -491,6 +495,7 @@ impl Library {
             )?;
             if added == 1 { Ok(()) } else { Err(Fault::NOT_FOUND) }
         })
+        .inspect(|()| self.mark_jobs_changed())
     }
 
     pub fn assert_no_active_job(conn: &Connection, id: &str, batch: bool) -> Result<()> {

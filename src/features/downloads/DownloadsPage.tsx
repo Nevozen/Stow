@@ -9,10 +9,10 @@ import type { Settings } from '../../lib/models.ts'
 import { SORT_KEYS, sortJobs } from '../../lib/sort.ts'
 import type { SortChoice, SortKey } from '../../lib/sort.ts'
 import { itemJobs, keepsPart, nonterminal, transfers } from '../../lib/transfers.ts'
-import type { Job } from '../../lib/transfers.ts'
+import type { Job, StartingDownload } from '../../lib/transfers.ts'
 import { BrowserFallback } from './BrowserHandoff.tsx'
 import { CompletedRow, useCompletedRows } from './CompletedRow.tsx'
-import { TransferRow } from './TransferRow.tsx'
+import { StartingRow, TransferRow } from './TransferRow.tsx'
 import type { RowHandlers } from './TransferRow.tsx'
 import { CustomLimit, PauseRestart, RenameFile, SPEED_PRESETS, SpeedChart, SpeedGauge, needsPauseConfirm, stopped } from './transferUi.tsx'
 
@@ -49,6 +49,8 @@ const PRIORITIES: readonly { value: Job['priority']; label: string }[] = [
 
 export interface DownloadPageProps {
   jobs: Job[] | null
+  /** Browser downloads Stow accepted that it is still opening. */
+  starting: StartingDownload[]
   error: string
   refresh: () => Promise<void>
   settings: Settings
@@ -83,7 +85,7 @@ const FILTERS: readonly { value: Filter; label: string }[] = [
 /** Ring buffer of aggregate speed samples (~500 ms cadence while active → ~60 s). */
 const speedHistory: number[] = []
 
-export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: DownloadPageProps) {
+export function DownloadsPage({ jobs, starting, error, refresh, settings, onSpeedLimit }: DownloadPageProps) {
   const { notice, problem, run, setNotice, setProblem } = useRunner(refresh)
   const completedRows = useCompletedRows({ run, refresh, setNotice })
   const [filter, setFilter] = useState<Filter>('all')
@@ -112,6 +114,9 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
     || (job.filename ?? '').toLowerCase().includes(term)
     || job.label.toLowerCase().includes(term)
     || job.host.toLowerCase().includes(term)), sort)
+  const startingShown = filter === 'all' || filter === 'active'
+    ? starting.filter((download) => !term || download.name.toLowerCase().includes(term) || download.host.toLowerCase().includes(term))
+    : []
   const downloading = all.filter((job) => job.state === 'downloading')
   const queued = all.filter((job) => job.state === 'queued')
   const pausedCount = all.filter((job) => job.state === 'paused').length
@@ -129,6 +134,7 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
   const [speedValue, speedUnit] = formatSpeed(totalSpeed).split(' ')
 
   const activity = [
+    starting.length > 0 ? `${starting.length} starting` : '',
     downloading.length > 0 ? `${downloading.length} downloading` : '',
     queued.length > 0 ? `${queued.length} queued` : '',
     pausedCount > 0 ? `${pausedCount} paused` : '',
@@ -290,7 +296,7 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
           )}
         </div>
         {!jobs && !error && <p className="muted" role="status">Loading transfers...</p>}
-        {jobs && shown.length === 0 && (
+        {jobs && shown.length === 0 && startingShown.length === 0 && (
           <EmptyState icon={filter === 'paused' ? <PauseCircle size={22} /> : filter === 'stopped' ? <Ban size={22} /> : <Download size={22} />}
             title={filter === 'all' ? 'No downloads yet' : filter === 'active' ? 'Nothing active' : filter === 'paused' ? 'Nothing paused' : filter === 'completed' ? 'Nothing completed' : 'Nothing stopped'}>
             <p>{
@@ -303,8 +309,9 @@ export function DownloadsPage({ jobs, error, refresh, settings, onSpeedLimit }: 
             }</p>
           </EmptyState>
         )}
-        {shown.length > 0 && (
+        {(shown.length > 0 || startingShown.length > 0) && (
           <ul className="transfer-group">
+            {startingShown.map((download) => <StartingRow key={download.id} download={download} />)}
             {shown.map((job) => job.state === 'completed'
               ? <CompletedRow key={job.id} job={job} menu={() => completedRows.menu(job)}
                   onOpen={() => completedRows.openRow(job)} onAskOpen={() => completedRows.askOpen(job)}

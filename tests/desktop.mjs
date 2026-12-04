@@ -244,6 +244,12 @@ async function textAppears(app, selector, value) {
     (node) => node.textContent.includes(${JSON.stringify(value)}))`), value)
 }
 
+async function completedRowAppears(app, filename) {
+  await waitFor(() => app.evaluate(`[...document.querySelectorAll('.transfer-row')].some((node) =>
+    node.textContent.includes(${JSON.stringify(filename)}) && Boolean(node.querySelector('.state-completed')))`),
+  `${filename} to finish in Downloads`)
+}
+
 async function addLink(app, url, label = '') {
   await click(app, 'Add link')
   await fill(app, 'dialog[open] input[placeholder="https://example.com/file.zip"]', url)
@@ -1031,7 +1037,7 @@ async function browserHandoffFixture(name, registry, exe) {
     await click(app, 'Download')
     await waitFor(() => app.evaluate('!document.querySelector("dialog[open]")'), 'the Stow prompt to close')
     await click(app, 'Downloads')
-    await textAppears(app, '.transfer-row', filename)
+    await completedRowAppears(app, filename)
       .catch(async (error) => {
         const browserState = await popup.evaluate(`chrome.downloads.search({}).then((items) => items.map(
           ({ state, paused, danger, bytesReceived, error }) => ({ state, paused, danger, bytesReceived, error })))`)
@@ -1192,11 +1198,13 @@ async function browserCatchFixture(name, registry, exe, { askWhereToSave = false
       assert.deepEqual(await companion('chrome.downloads.search({}).then((items) => items.map(({ filename }) => filename))'), [''],
         `${name} reached its Save As step while Stow was asking`)
     }
+    // The prompt says where Download now saves the file and lets the user pick another folder.
+    await textAppears(app, 'dialog[open] .save-to-path', join(directory, 'library', 'downloads'))
     await screenshot(app, `browser-catch-${browserTag}`)
     await click(app, 'Download now')
     await waitFor(() => app.evaluate('!document.querySelector("dialog[open]")'), 'the catch prompt to close')
     await click(app, 'Downloads')
-    await textAppears(app, '.transfer-row', filename)
+    await completedRowAppears(app, filename)
       .catch(async (error) => {
         const browserState = await companion(`chrome.downloads.search({}).then((items) => items.map(
           ({ state, paused, danger, bytesReceived, error }) => ({ state, paused, danger, bytesReceived, error })))`).catch(() => 'unavailable')

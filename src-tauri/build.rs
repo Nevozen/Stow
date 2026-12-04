@@ -29,6 +29,8 @@ fn main() {
         "preview_paste",
         "save_paste",
         "choose_download_folder",
+        "save_folder",
+        "choose_save_folder",
         "update_concurrency",
         "update_speed_limit",
         "update_connections",

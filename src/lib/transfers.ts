@@ -56,6 +56,14 @@ export interface BrowserPrompt {
   finished: boolean
 }
 
+/** A browser download Stow accepted that has no job yet while Stow opens it. */
+export interface StartingDownload {
+  id: string
+  name: string
+  host: string
+  totalBytes: number | null
+}
+
 export type BrowserBatchTarget = { kind: 'new'; name: string | null } | { kind: 'existing'; id: string }
 
 export const transfers = {
@@ -63,8 +71,8 @@ export const transfers = {
   start: (itemId: string, intent: Intent, priority?: Priority) =>
     invoke<Enqueued>('start_item', { itemId, intent, priority: priority ?? null }),
   preview: (batchId: string, ids: string[] | null) => invoke<Preview>('preview_batch', { batchId, ids }),
-  startBatch: (batchId: string, ids: string[], priority?: Priority) =>
-    invoke<Enqueued>('start_batch', { batchId, ids, priority: priority ?? null }),
+  startBatch: (batchId: string, ids: string[], priority?: Priority, directory?: string | null) =>
+    invoke<Enqueued>('start_batch', { batchId, ids, priority: priority ?? null, directory: directory ?? null }),
   pause: (id: string) => invoke<void>('pause_job', { id }),
   resume: (id: string) => invoke<void>('resume_job', { id }),
   pauseAll: () => invoke<number>('pause_all'),
@@ -75,6 +83,10 @@ export const transfers = {
   moveFile: (id: string) => invoke<boolean>('move_job_file', { id }),
   cancel: (id: string) => invoke<void>('cancel_job', { id }),
   openFolder: () => invoke<void>('open_download_folder'),
+  /** The folder downloads go to unless a prompt picks another. */
+  saveFolder: () => invoke<string>('save_folder'),
+  /** Pick a folder for one prompt's downloads; null when the picker is closed. */
+  chooseSaveFolder: (current: string | null) => invoke<string | null>('choose_save_folder', { current }),
   updateSpeedLimit: (value: number | null) => invoke<Settings>('update_speed_limit', { value }),
   updateConnections: (value: number) => invoke<Settings>('update_connections', { value }),
   stopAndExit: () => invoke<void>('stop_and_exit'),
@@ -82,9 +94,9 @@ export const transfers = {
   reveal: (id: string) => invoke<void>('reveal_downloaded_file', { id }),
   continueInBrowser: (itemId: string) => invoke<void>('continue_browser_download', { itemId }),
   browserPrompts: () => invoke<BrowserPrompt[]>('browser_prompts'),
-  decideBrowser: (id: string, accept: boolean, filename?: string, priority?: Priority, batch?: BrowserBatchTarget) =>
+  decideBrowser: (id: string, accept: boolean, filename?: string, priority?: Priority, batch?: BrowserBatchTarget, directory?: string | null) =>
     invoke<string | null>('decide_browser_download', {
-      id, accept, filename: filename ?? null, priority: priority ?? null, batch: batch ?? null,
+      id, accept, filename: filename ?? null, priority: priority ?? null, directory: directory ?? null, batch: batch ?? null,
     }),
 }
 

@@ -5,10 +5,11 @@
 //! the background, so Stow in the tray runs without one until it's opened and
 //! hides the WebView itself whenever its window goes to the tray.
 
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Duration};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WebviewWindowBuilder};
+use tokio::sync::watch;
 
 use crate::{
     browser::BrowserState,
@@ -76,6 +77,22 @@ fn reveal(window: &WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+}
+
+/// Tell an open window when downloads start, finish, or are removed, so a
+/// short download shows while it runs instead of only at the next poll.
+/// Changes that land within a moment of each other are sent as one event, and
+/// nothing is sent while Stow has no window.
+pub fn forward_job_changes(app: &AppHandle, mut changes: watch::Receiver<()>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while changes.changed().await.is_ok() {
+            if app.get_webview_window(MAIN).is_some() {
+                let _ = app.emit_to(MAIN, "stow-jobs-changed", ());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
 }
 
 /// Hide the window to the tray and stop its WebView from rendering.

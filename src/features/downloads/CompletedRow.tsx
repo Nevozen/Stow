@@ -16,6 +16,8 @@ type Confirmation =
   | { kind: 'remove'; job: Job }
   | { kind: 'delete'; job: Job }
 
+const JUST_FINISHED_MS = 4000
+
 type Run = (action: () => Promise<unknown>, message?: string) => Promise<void>
 
 export function useCompletedRows({ run, refresh, setNotice }: {
@@ -113,6 +115,10 @@ export function CompletedRow({ job, menu, onOpen, onAskOpen, onReveal }: {
   const name = job.filename ?? job.label
   const [contextMenu, setContextMenu] = useState<MenuState>()
   const menuProps = rowMenuProps(setContextMenu, menu, job.label)
+  // A row that appears as its download finishes shows a full bar for a
+  // moment, so a download that only took a moment is still seen finishing.
+  const [shownAt] = useState(Date.now)
+  const justFinished = job.finishedAt !== null && shownAt - Date.parse(job.finishedAt) < JUST_FINISHED_MS
   return (
     <li className="transfer-row" tabIndex={0}
       onContextMenu={menuProps.onContextMenu}
@@ -131,6 +137,7 @@ export function CompletedRow({ job, menu, onOpen, onAskOpen, onReveal }: {
           {job.source === 'browser' && <> &middot; Browser handoff</>}
           {!job.itemId && <> &middot; Link removed</>}
         </p>
+        {justFinished && !job.missing && <progress className="finished" aria-label={`${name} finished`} value={1} max={1} />}
         <p className={`small numbers ${job.missing ? 'danger-text' : 'muted'}`}>
           {job.missing ? 'File missing' : <>{formatBytes(job.downloadedBytes)}{job.finishedAt ? <> &middot; <time dateTime={job.finishedAt}>{formatDateTime(job.finishedAt)}</time></> : ''}</>}
         </p>

@@ -14,7 +14,7 @@ import { handoff, OFFER_KEY } from '../lib/handoff.ts'
 import { library } from '../lib/library.ts'
 import { lifecycle } from '../lib/lifecycle.ts'
 import { nonterminal, transfers } from '../lib/transfers.ts'
-import type { BrowserPrompt } from '../lib/transfers.ts'
+import type { BrowserPrompt, StartingDownload } from '../lib/transfers.ts'
 import { updates } from '../lib/updates.ts'
 import type { UpdateInfo } from '../lib/updates.ts'
 import { useLoad } from '../lib/useLoad.ts'
@@ -30,9 +30,12 @@ export function App() {
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null)
   const [updateDialog, setUpdateDialog] = useState<{ initial: UpdateInfo | null; check: boolean } | null>(null)
   const [browserOffers, setBrowserOffers] = useState<BrowserPrompt[]>([])
+  const [accepted, setAccepted] = useState<StartingDownload[]>([])
   const [handoffStep, setHandoffStep] = useState<'offer' | 'setup'>()
-  const active = jobs?.some(nonterminal) ?? false
-  const activeCount = jobs?.filter((job) => nonterminal(job) && job.state !== 'requires_browser').length ?? 0
+  // Accepted browser downloads show until their job does.
+  const starting = accepted.filter(({ id }) => !jobs?.some((job) => job.id === id))
+  const active = (jobs?.some(nonterminal) ?? false) || starting.length > 0
+  const activeCount = (jobs?.filter((job) => nonterminal(job) && job.state !== 'requires_browser').length ?? 0) + starting.length
   const completions = jobs?.filter((job) => job.state === 'completed').length ?? 0
   const pane = useRef<HTMLElement>(null)
 
@@ -69,6 +72,15 @@ export function App() {
       globalThis.clearTimeout(timer)
     }
   }, [active, refreshJobs])
+
+  // Stow says when a download starts or finishes, so one that only takes a
+  // moment still shows while it runs instead of at the next poll.
+  useEffect(() => {
+    const changed = listen('stow-jobs-changed', () => {
+      if (!document.hidden) void refreshJobs()
+    }).catch(() => undefined)
+    return () => { void changed.then((unlisten) => unlisten?.()) }
+  }, [refreshJobs])
 
   // Stow creates this window only when it's opened, so requests from the tray
   // or a quit can arrive before the page listens. Take them once listening.
@@ -109,6 +121,7 @@ export function App() {
     }).catch(() => undefined)
     const dismissed = listen<string>('stow-browser-dismissed', ({ payload }) => {
       setBrowserOffers((offers) => offers.filter((offer) => offer.id !== payload))
+      setAccepted((downloads) => downloads.filter((download) => download.id !== payload))
       void refreshJobs()
     }).catch(() => undefined)
     return () => {
@@ -173,7 +186,7 @@ export function App() {
             onOpenUpdates={() => setUpdateDialog({ initial: null, check: true })}
             onInstallUpdate={() => availableUpdate && setUpdateDialog({ initial: availableUpdate, check: false })} />
         ) : page.type === 'downloads' ? (
-          <DownloadsPage jobs={jobs} error={transferError} refresh={refreshJobs} settings={settings}
+          <DownloadsPage jobs={jobs} starting={starting} error={transferError} refresh={refreshJobs} settings={settings}
             onSpeedLimit={async (value) => setSettings(await transfers.updateSpeedLimit(value))} />
         ) : (
           <Overview completions={completions} open={(id, rename = false) => go({ type: 'batch', id, rename })}
@@ -187,7 +200,14 @@ export function App() {
       {handoffStep === 'setup' && !exitRequested && <HandoffSetup onClose={() => setHandoffStep(undefined)} />}
       {browserOffers[0] && !exitRequested && <BrowserOffer key={browserOffers[0].id} offer={browserOffers[0]}
         onClose={() => setBrowserOffers((offers) => offers.filter((offer) => offer.id !== browserOffers[0]?.id))}
-        onTrack={async () => { go({ type: 'downloads' }); await refreshJobs() }}
+        onTrack={async (name) => {
+          const { id, host, totalBytes } = browserOffers[0]
+          setAccepted((downloads) => [...downloads.filter((download) => download.id !== id), { id, name, host, totalBytes }])
+          // Stow says when the browser hands it over; this only covers a lost message.
+          globalThis.setTimeout(() => setAccepted((downloads) => downloads.filter((download) => download.id !== id)), 120_000)
+          go({ type: 'downloads' })
+          await refreshJobs()
+        }}
         onBatch={async (id) => { go({ type: 'batch', id, rename: false }); await refreshJobs() }} />}
       {updateDialog && !exitRequested && <UpdateDialog currentVersion={version}
         initialUpdate={updateDialog.initial} checkOnOpen={updateDialog.check} activeDownloads={active} onUpdate={setAvailableUpdate}

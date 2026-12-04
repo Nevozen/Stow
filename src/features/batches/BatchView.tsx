@@ -12,7 +12,7 @@ import { itemJobs, keepsPart, nonterminal, stateLabel, transfers } from '../../l
 import type { Intent, Job, Preview, Priority } from '../../lib/transfers.ts'
 import { useLoad } from '../../lib/useLoad.ts'
 import { BrowserFallback } from '../downloads/BrowserHandoff.tsx'
-import { PauseRestart, needsPauseConfirm } from '../downloads/transferUi.tsx'
+import { PauseRestart, SaveTo, needsPauseConfirm } from '../downloads/transferUi.tsx'
 import { AddLink, RenameLink } from './LinkDialogs.tsx'
 import { BulkPaste } from './BulkPaste.tsx'
 
@@ -64,6 +64,7 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
   const [watchJob, setWatchJob] = useState<string | null>(null)
   const [browserItem, setBrowserItem] = useState<Item>()
   const [startPriority, setStartPriority] = useState<Priority>('normal')
+  const [startFolder, setStartFolder] = useState<string | null>(null)
   const term = search.trim().toLowerCase()
   const visible = items.filter((item) => item.displayLabel.toLowerCase().includes(term) || item.host.toLowerCase().includes(term))
   const visibleIds = visible.map(({ id }) => id)
@@ -99,6 +100,7 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
       if (result.ids.length === 0) setNotice('No eligible links. Active, completed, and retry-only links are skipped.')
       else {
         setStartPriority('normal')
+        setStartFolder(null)
         setModal({ preview: result })
       }
     })
@@ -288,7 +290,7 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
       </Confirm>}
       {modal && typeof modal === 'object' && 'preview' in modal && <Confirm title="Start downloads?" action="Start downloads"
         onClose={() => setModal(undefined)} onConfirm={async () => {
-          const result = await transfers.startBatch(batch.id, modal.preview.ids, startPriority)
+          const result = await transfers.startBatch(batch.id, modal.preview.ids, startPriority, startFolder)
           await refreshJobs()
           setNotice(`${counted(result.started, 'download')} requested${result.skipped ? `; ${result.skipped} skipped` : ''}.`)
         }}>
@@ -301,6 +303,7 @@ function BatchContent({ detail, layout, onLayout, renameInitially, onBack, reloa
             <option value="low">Low</option>
           </select>
         </label>
+        <SaveTo folder={startFolder} onChange={setStartFolder} />
         {modal.preview.knownBytes > 0 && <p className="muted small">Known sizes come from previous attempts and may change.</p>}
         {modal.preview.unknownCount > 0 && <p className="warning-text">{counted(modal.preview.unknownCount, 'link')} with unknown size.</p>}
         {modal.preview.skipped > 0 && <p className="muted">{counted(modal.preview.skipped, 'link')} skipped.</p>}

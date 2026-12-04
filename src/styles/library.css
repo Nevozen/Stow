@@ -442,3 +442,11 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 @media (prefers-reduced-motion: reduce) {
   .setup-waiting svg { animation: none; }
 }
+
+/* Save to, in download prompts */
+.save-to { display: grid; gap: 4px; margin-block: 10px; }
+.save-to-label { font-weight: 550; }
+.save-to-row { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); }
+.save-to-row svg { flex-shrink: 0; }
+.save-to-path { flex: 1; min-width: 0; color: var(--foreground); overflow-wrap: anywhere; }
+.save-to-row .button { flex-shrink: 0; }

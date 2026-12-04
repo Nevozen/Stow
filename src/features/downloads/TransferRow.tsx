@@ -6,7 +6,7 @@ import { ContextMenu, rowMenuProps } from '../../components/ContextMenu.tsx'
 import type { MenuState } from '../../components/ContextMenu.tsx'
 import { formatBytes, formatEta, formatSpeed } from '../../lib/format.ts'
 import { keepsPart, nonterminal, stateLabel } from '../../lib/transfers.ts'
-import type { Job } from '../../lib/transfers.ts'
+import type { Job, StartingDownload } from '../../lib/transfers.ts'
 import { FileTile } from './transferUi.tsx'
 
 export interface RowHandlers {
@@ -45,6 +45,28 @@ export function progressText(job: Job): string {
   if (job.state === 'failed' || job.state === 'interrupted') return job.message ?? ''
   if (job.state === 'requires_browser') return job.message ?? 'Continue in your browser to download this file.'
   return ''
+}
+
+/** A browser download Stow accepted, shown while Stow opens it. */
+export function StartingRow({ download }: { download: StartingDownload }) {
+  return (
+    <li className="transfer-row" aria-busy="true">
+      <FileTile name={download.name} />
+      <div className="transfer-description">
+        <div className="transfer-title">
+          <span className="truncate" title={download.name}>{download.name}</span>
+        </div>
+        <p className="small muted truncate" title={download.host}>{download.host} &middot; From your browser</p>
+        <progress aria-label={`Progress for ${download.name}`} />
+        <p className="small numbers muted">
+          {download.totalBytes === null ? 'Starting…' : `Starting · ${formatBytes(download.totalBytes)}`}
+        </p>
+      </div>
+      <div className="transfer-badges">
+        <span className="chip state-queued" role="status">Starting</span>
+      </div>
+    </li>
+  )
 }
 
 export function TransferRow({ job, handlers }: { job: Job; handlers: RowHandlers }) {

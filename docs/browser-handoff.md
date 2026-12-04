@@ -98,7 +98,10 @@ then asks **Download with Stow?** with three choices:
   transfer over in its own engine, exactly like a handoff takeover. If that
   validation fails, the browser keeps downloading and Stow tracks it. These
   direct captures use a hidden Browser downloads inbox internally; it never
-  appears as a batch.
+  appears as a batch. **Save to** shows the folder the file goes to; choose
+  **Change…** to save this download somewhere else without changing the
+  download folder in Settings. Downloads shows the file as **Starting** right
+  away while Stow opens it.
 - **Add to batch**: Stow saves the original pre-redirect link into a batch you
   choose, or into a new batch whose name you can edit. No download job starts;
   the browser copy is cancelled after the link is saved. If sessions are
@@ -110,6 +113,12 @@ If the browser is set to ask where to save each file, it doesn't open its Save
 As dialog while Stow asks: the companion holds the browser's file name step
 until you choose. **Download now** and **Add to batch** cancel the browser copy
 before the dialog would open; **Keep in browser** lets the browser ask as usual.
+
+The companion only asks about a download that is starting right now. Browsers
+report every download in their history again each time they start, and each
+question starts Stow's native host, so finished, interrupted, and older
+downloads are never offered, and the companion asks about at most eight
+downloads at a time.
 
 The URL, cookies, User-Agent, and referrer are sent to Stow only after you
 choose **Download now** or **Add to batch**. Finished downloads, downloads the
